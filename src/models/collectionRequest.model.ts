@@ -130,7 +130,12 @@ collectionRequestSchema.index({
   createdAt: -1,
 });
 collectionRequestSchema.index({ wasteCategory: 1, createdAt: -1 });
-collectionRequestSchema.index({ assignedOperator: 1, collectionStatus: 1 });
+collectionRequestSchema.index({
+  assignedOperator: 1,
+  collectionStatus: 1,
+  createdAt: -1,
+});
+collectionRequestSchema.index({ assignedOperator: 1, createdAt: -1 });
 collectionRequestSchema.index({ collectionStatus: 1, createdAt: -1 });
 
 export const CollectionRequest =

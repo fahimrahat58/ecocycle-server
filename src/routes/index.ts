@@ -6,6 +6,11 @@ import {
   publicCategoryRouter,
 } from "../modules/categories/category.routes.js";
 import { customerCollectionRequestRouter } from "../modules/collection-requests/collectionRequest.routes.js";
+import {
+  adminCollectionRequestRouter,
+  adminOperatorRouter,
+  operatorCollectionRequestRouter,
+} from "../modules/operator-workflow/operatorWorkflow.routes.js";
 
 const router = Router();
 
@@ -45,5 +50,8 @@ router.get(
 router.use("/admin/categories", adminCategoryRouter);
 router.use("/categories", publicCategoryRouter);
 router.use("/customer/collection-requests", customerCollectionRequestRouter);
+router.use("/admin/operators", adminOperatorRouter);
+router.use("/admin/collection-requests", adminCollectionRequestRouter);
+router.use("/operator/collection-requests", operatorCollectionRequestRouter);
 
 export default router;

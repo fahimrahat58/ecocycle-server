@@ -13,7 +13,7 @@ import type {
   ListCollectionRequestsQuery,
 } from "./collectionRequest.validation.js";
 
-type CollectionRequestDocument = HydratedDocument<ICollectionRequest>;
+export type CollectionRequestDocument = HydratedDocument<ICollectionRequest>;
 type CategorySummarySource = Pick<
   IWasteCategory,
   "name" | "slug" | "imageUrl" | "isActive"
@@ -64,7 +64,7 @@ export interface CollectionRequestListResult {
   pagination: PaginationMetadata;
 }
 
-const buildPagination = (
+export const buildPagination = (
   total: number,
   page: number,
   limit: number,
@@ -91,7 +91,7 @@ const serializeCategory = (
   isActive: category.isActive,
 });
 
-const loadCategorySummaries = async (
+export const loadCategorySummaries = async (
   categoryIds: Types.ObjectId[],
 ): Promise<Map<string, CategorySummary>> => {
   const uniqueIds = [...new Set(categoryIds.map((id) => id.toString()))];
@@ -112,7 +112,7 @@ const loadCategorySummaries = async (
   );
 };
 
-const serializeCollectionRequest = (
+export const serializeCollectionRequest = (
   request: CollectionRequestDocument,
   categories: Map<string, CategorySummary>,
 ): CollectionRequestResponse => ({
