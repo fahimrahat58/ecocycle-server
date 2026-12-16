@@ -1,0 +1,40 @@
+import { Router } from "express";
+import { authenticate } from "../middlewares/auth.middleware.js";
+import { authorize } from "../middlewares/role.middleware.js";
+
+const router = Router();
+
+router.get("/health", (_req, res) => {
+  res.status(200).json({
+    success: true,
+    message: "EcoCycle API is running!",
+  });
+});
+
+router.get("/me", authenticate, (req, res) => {
+  res.json({
+    success: true,
+    user: req.user,
+  });
+});
+
+router.get("/admin-check", authenticate, authorize("ADMIN"), (_req, res) => {
+  res.json({
+    success: true,
+    message: "Admin access granted",
+  });
+});
+
+router.get(
+  "/operator-check",
+  authenticate,
+  authorize("OPERATOR", "ADMIN"),
+  (_req, res) => {
+    res.json({
+      success: true,
+      message: "Operator access granted",
+    });
+  },
+);
+
+export default router;
