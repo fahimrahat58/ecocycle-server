@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
+import { errorHandler } from "./middlewares/error.middleware.js";
 import apiRouter from "./routes/index.js";
 
 const app = express();
@@ -28,5 +29,7 @@ app.use((req, res) => {
     path: req.originalUrl,
   });
 });
+
+app.use(errorHandler);
 
 export default app;

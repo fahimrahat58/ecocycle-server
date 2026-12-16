@@ -1,6 +1,10 @@
 import { Router } from "express";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { authorize } from "../middlewares/role.middleware.js";
+import {
+  adminCategoryRouter,
+  publicCategoryRouter,
+} from "../modules/categories/category.routes.js";
 
 const router = Router();
 
@@ -36,5 +40,8 @@ router.get(
     });
   },
 );
+
+router.use("/admin/categories", adminCategoryRouter);
+router.use("/categories", publicCategoryRouter);
 
 export default router;
