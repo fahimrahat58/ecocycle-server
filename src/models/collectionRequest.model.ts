@@ -1,0 +1,133 @@
+import mongoose, { type Model, type Types } from "mongoose";
+
+const { Schema, model } = mongoose;
+
+export const COLLECTION_STATUSES = [
+  "PENDING",
+  "ASSIGNED",
+  "IN_PROGRESS",
+  "COLLECTED",
+  "COMPLETED",
+  "CANCELLED",
+] as const;
+
+export type CollectionStatus = (typeof COLLECTION_STATUSES)[number];
+
+export const QUANTITY_UNITS = ["kg", "lb", "tons", "liters", "pieces"] as const;
+
+export type QuantityUnit = (typeof QUANTITY_UNITS)[number];
+
+export interface ICollectionRequest {
+  customer: Types.ObjectId;
+  wasteCategory: Types.ObjectId;
+  wasteDetails: string;
+  quantity: number;
+  unit: QuantityUnit;
+  pickupAddress: string;
+  preferredPickupDate: Date;
+  preferredPickupTime: string;
+  additionalNotes?: string;
+  assignedOperator?: Types.ObjectId | null;
+  collectionStatus: CollectionStatus;
+  estimatedAmount: number;
+  finalAmount?: number | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const collectionRequestSchema = new Schema<ICollectionRequest>(
+  {
+    customer: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "Customer is required"],
+    },
+    wasteCategory: {
+      type: Schema.Types.ObjectId,
+      ref: "WasteCategory",
+      required: [true, "Waste category is required"],
+    },
+    wasteDetails: {
+      type: String,
+      required: [true, "Waste details are required"],
+      trim: true,
+      minlength: [5, "Waste details must be at least 5 characters long"],
+      maxlength: [2000, "Waste details cannot exceed 2000 characters"],
+    },
+    quantity: {
+      type: Number,
+      required: [true, "Quantity is required"],
+      min: [0.01, "Quantity must be greater than 0"],
+    },
+    unit: {
+      type: String,
+      required: [true, "Quantity unit is required"],
+      enum: {
+        values: [...QUANTITY_UNITS],
+        message: "{VALUE} is not a supported quantity unit",
+      },
+    },
+    pickupAddress: {
+      type: String,
+      required: [true, "Pickup address is required"],
+      trim: true,
+      minlength: [5, "Pickup address must be at least 5 characters long"],
+      maxlength: [500, "Pickup address cannot exceed 500 characters"],
+    },
+    preferredPickupDate: {
+      type: Date,
+      required: [true, "Preferred pickup date is required"],
+    },
+    preferredPickupTime: {
+      type: String,
+      required: [true, "Preferred pickup time is required"],
+      trim: true,
+      match: [
+        /^([01]\d|2[0-3]):[0-5]\d$/,
+        "Preferred pickup time must use HH:mm (24-hour) format",
+      ],
+    },
+    additionalNotes: {
+      type: String,
+      trim: true,
+      maxlength: [2000, "Additional notes cannot exceed 2000 characters"],
+      default: undefined,
+    },
+    assignedOperator: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
+    collectionStatus: {
+      type: String,
+      required: true,
+      enum: {
+        values: [...COLLECTION_STATUSES],
+        message: "{VALUE} is not a valid collection status",
+      },
+      default: "PENDING",
+    },
+    estimatedAmount: {
+      type: Number,
+      required: [true, "Estimated amount is required"],
+      min: [0, "Estimated amount cannot be negative"],
+    },
+    finalAmount: {
+      type: Number,
+      min: [0, "Final amount cannot be negative"],
+      default: null,
+    },
+  },
+  {
+    timestamps: true,
+  },
+);
+
+collectionRequestSchema.index({ customer: 1, createdAt: -1 });
+collectionRequestSchema.index({ wasteCategory: 1, createdAt: -1 });
+collectionRequestSchema.index({ assignedOperator: 1, collectionStatus: 1 });
+collectionRequestSchema.index({ collectionStatus: 1, createdAt: -1 });
+
+export const CollectionRequest =
+  (mongoose.models.CollectionRequest as Model<ICollectionRequest>) ??
+  model<ICollectionRequest>("CollectionRequest", collectionRequestSchema);
