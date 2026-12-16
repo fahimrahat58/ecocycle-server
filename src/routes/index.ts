@@ -11,6 +11,10 @@ import {
   adminOperatorRouter,
   operatorCollectionRequestRouter,
 } from "../modules/operator-workflow/operatorWorkflow.routes.js";
+import {
+  adminPaymentRouter,
+  customerPaymentRouter,
+} from "../modules/payments/payment.routes.js";
 
 const router = Router();
 
@@ -52,6 +56,8 @@ router.use("/categories", publicCategoryRouter);
 router.use("/customer/collection-requests", customerCollectionRequestRouter);
 router.use("/admin/operators", adminOperatorRouter);
 router.use("/admin/collection-requests", adminCollectionRequestRouter);
+router.use("/admin/collection-requests", adminPaymentRouter);
+router.use("/customer/collection-requests", customerPaymentRouter);
 router.use("/operator/collection-requests", operatorCollectionRequestRouter);
 
 export default router;

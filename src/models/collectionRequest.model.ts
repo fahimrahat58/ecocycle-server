@@ -17,6 +17,16 @@ export const QUANTITY_UNITS = ["kg", "lb", "tons", "liters", "pieces"] as const;
 
 export type QuantityUnit = (typeof QUANTITY_UNITS)[number];
 
+export const REQUEST_PAYMENT_STATUSES = [
+  "UNPAID",
+  "PENDING",
+  "PAID",
+  "FAILED",
+  "CANCELLED",
+] as const;
+
+export type RequestPaymentStatus = (typeof REQUEST_PAYMENT_STATUSES)[number];
+
 export interface ICollectionRequest {
   customer: Types.ObjectId;
   wasteCategory: Types.ObjectId;
@@ -31,6 +41,7 @@ export interface ICollectionRequest {
   collectionStatus: CollectionStatus;
   estimatedAmount?: number | null;
   finalAmount?: number | null;
+  paymentStatus: RequestPaymentStatus;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -117,6 +128,17 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       min: [0, "Final amount cannot be negative"],
       default: null,
     },
+    // Tracks the payment phase without changing the existing collection
+    // workflow. Older documents without this field are treated as UNPAID.
+    paymentStatus: {
+      type: String,
+      required: true,
+      enum: {
+        values: [...REQUEST_PAYMENT_STATUSES],
+        message: "{VALUE} is not a valid payment status",
+      },
+      default: "UNPAID",
+    },
   },
   {
     timestamps: true,
@@ -137,6 +159,7 @@ collectionRequestSchema.index({
 });
 collectionRequestSchema.index({ assignedOperator: 1, createdAt: -1 });
 collectionRequestSchema.index({ collectionStatus: 1, createdAt: -1 });
+collectionRequestSchema.index({ paymentStatus: 1, createdAt: -1 });
 
 export const CollectionRequest =
   (mongoose.models.CollectionRequest as Model<ICollectionRequest>) ??

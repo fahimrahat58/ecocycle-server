@@ -89,6 +89,20 @@ paymentSchema.index(
   { stripePaymentIntentId: 1 },
   { unique: true, sparse: true },
 );
+
+// At most one payment per request may be active or successful. Failed and
+// cancelled payments remain in history and allow a customer to retry.
+paymentSchema.index(
+  { collectionRequest: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      paymentStatus: { $in: ["PENDING", "PROCESSING", "SUCCEEDED"] },
+    },
+    name: "uniq_active_payment_per_collection_request",
+  },
+);
+
 paymentSchema.index({ customer: 1, createdAt: -1 });
 paymentSchema.index({ collectionRequest: 1, createdAt: -1 });
 paymentSchema.index({ paymentStatus: 1, createdAt: -1 });
