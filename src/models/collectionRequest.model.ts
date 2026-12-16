@@ -29,7 +29,7 @@ export interface ICollectionRequest {
   additionalNotes?: string;
   assignedOperator?: Types.ObjectId | null;
   collectionStatus: CollectionStatus;
-  estimatedAmount: number;
+  estimatedAmount?: number | null;
   finalAmount?: number | null;
   createdAt: Date;
   updatedAt: Date;
@@ -109,7 +109,7 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
     },
     estimatedAmount: {
       type: Number,
-      required: [true, "Estimated amount is required"],
+      default: null,
       min: [0, "Estimated amount cannot be negative"],
     },
     finalAmount: {
@@ -124,6 +124,11 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
 );
 
 collectionRequestSchema.index({ customer: 1, createdAt: -1 });
+collectionRequestSchema.index({
+  customer: 1,
+  collectionStatus: 1,
+  createdAt: -1,
+});
 collectionRequestSchema.index({ wasteCategory: 1, createdAt: -1 });
 collectionRequestSchema.index({ assignedOperator: 1, collectionStatus: 1 });
 collectionRequestSchema.index({ collectionStatus: 1, createdAt: -1 });

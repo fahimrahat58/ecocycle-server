@@ -5,6 +5,7 @@ import {
   adminCategoryRouter,
   publicCategoryRouter,
 } from "../modules/categories/category.routes.js";
+import { customerCollectionRequestRouter } from "../modules/collection-requests/collectionRequest.routes.js";
 
 const router = Router();
 
@@ -43,5 +44,6 @@ router.get(
 
 router.use("/admin/categories", adminCategoryRouter);
 router.use("/categories", publicCategoryRouter);
+router.use("/customer/collection-requests", customerCollectionRequestRouter);
 
 export default router;
