@@ -1,4 +1,4 @@
-import mongoose, { type Model } from "mongoose";
+﻿import mongoose, { type Model } from "mongoose";
 
 const { Schema, model } = mongoose;
 
@@ -19,6 +19,11 @@ export interface IUser {
   emailVerified: boolean;
   image?: string | null;
   role: UserRole;
+  /**
+   * Server-managed account state. Missing/undefined is treated as active for
+   * backward compatibility with existing users created before Phase 7.4.
+   */
+  isActive?: boolean;
   phoneNumber?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -53,6 +58,12 @@ const userSchema = new Schema<IUser>(
       required: true,
       enum: [...USER_ROLES],
       default: "CUSTOMER",
+    },
+    // Backward-compatible: existing documents may not have this field.
+    // Missing means active; only an explicit false disables access.
+    isActive: {
+      type: Boolean,
+      default: undefined,
     },
     phoneNumber: {
       type: String,

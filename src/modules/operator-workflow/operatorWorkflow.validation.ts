@@ -1,4 +1,4 @@
-import { z } from "zod";
+﻿import { z } from "zod";
 import { COLLECTION_STATUSES } from "../../models/index.js";
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
@@ -52,6 +52,9 @@ export const listOperatorsQuerySchema = z
     page,
     limit,
     search: search.optional(),
+    // Optional admin filter. Public/assignment picker can request activeOnly.
+    active: z.enum(["true", "false"]).optional(),
+    activeOnly: z.enum(["true", "false"]).optional(),
   })
   .strict();
 
@@ -89,6 +92,51 @@ export const completeAssignmentSchema = z.preprocess(
   z.object({}).strict(),
 );
 
+export const operatorIdParamSchema = z
+  .object({
+    id: operatorId,
+  })
+  .strict();
+
+const operatorName = z.string().trim().min(2).max(100);
+const operatorEmail = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .email("Email must be a valid email address")
+  .max(254);
+const operatorPhone = z.string().trim().min(5).max(30).optional();
+const operatorPassword = z
+  .string()
+  .min(8, "Password must be at least 8 characters long")
+  .max(128, "Password must be at most 128 characters long");
+
+export const createOperatorSchema = z
+  .object({
+    name: operatorName,
+    email: operatorEmail,
+    password: operatorPassword,
+    phoneNumber: operatorPhone,
+  })
+  .strict();
+
+export const updateOperatorSchema = z
+  .object({
+    name: operatorName.optional(),
+    email: operatorEmail.optional(),
+    phoneNumber: z.union([operatorPhone, z.literal(null)]).optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "At least one field must be provided for update",
+  });
+
+export const setOperatorActiveSchema = z
+  .object({
+    isActive: z.boolean(),
+  })
+  .strict();
+
 export type ListOperatorsQuery = z.infer<typeof listOperatorsQuerySchema>;
 export type AssignOperatorInput = z.infer<typeof assignOperatorSchema>;
 export type ListMyAssignmentsQuery = z.infer<
@@ -97,3 +145,6 @@ export type ListMyAssignmentsQuery = z.infer<
 export type UpdateAssignmentStatusInput = z.infer<
   typeof updateAssignmentStatusSchema
 >;
+export type CreateOperatorInput = z.infer<typeof createOperatorSchema>;
+export type UpdateOperatorInput = z.infer<typeof updateOperatorSchema>;
+export type SetOperatorActiveInput = z.infer<typeof setOperatorActiveSchema>;

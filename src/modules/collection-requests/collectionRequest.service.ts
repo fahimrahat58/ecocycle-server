@@ -11,23 +11,23 @@ import {
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
 import { escapeRegex, toObjectId } from "../../utils/validation.js";
+import { emitNotificationSafely } from "../notifications/notification.service.js";
+import { ensureActiveOperatorExistsForAssignment } from "../operator-workflow/operatorAssignment.guard.js";
 import type {
   AdminListCollectionRequestsQuery,
+  ApproveCollectionRequestInput,
   CreateCollectionRequestInput,
   ListCollectionRequestsQuery,
+  RejectCollectionRequestInput,
 } from "./collectionRequest.validation.js";
 
 export type CollectionRequestDocument = HydratedDocument<ICollectionRequest>;
-type CategorySummarySource = Pick<
-  IWasteCategory,
-  "name" | "slug" | "imageUrl" | "isActive"
-> & {
+type CategorySummarySource = Pick<IWasteCategory, "name" | "slug" | "imageUrl" | "isActive"> & {
   _id: Types.ObjectId;
 };
 
-// Only a still-pending request is safe for a customer to cancel. Once an
-// operator has been assigned, the request is locked from customer changes.
 const CANCELLABLE_STATUSES: readonly CollectionStatus[] = ["PENDING"];
+const REVIEWABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "REQUESTED"];
 
 export interface CategorySummary {
   id: string;
@@ -48,6 +48,7 @@ export interface OperatorSummary {
   name: string;
   email: string;
   role: "OPERATOR";
+  isActive?: boolean;
 }
 
 export interface CollectionRequestResponse {
@@ -64,6 +65,9 @@ export interface CollectionRequestResponse {
   paymentStatus: RequestPaymentStatus;
   estimatedAmount: number | null;
   finalAmount: number | null;
+  rejectionReason?: string | null;
+  reviewedAt?: Date | null;
+  reviewedBy?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -82,6 +86,9 @@ export interface AdminCollectionRequestListItem {
   pickupAddress: string;
   preferredPickupDate: Date;
   preferredPickupTime: string;
+  rejectionReason?: string | null;
+  reviewedAt?: Date | null;
+  reviewedBy?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -110,26 +117,12 @@ export interface AdminCollectionRequestListResult {
   pagination: PaginationMetadata;
 }
 
-export const buildPagination = (
-  total: number,
-  page: number,
-  limit: number,
-): PaginationMetadata => {
+export const buildPagination = (total: number, page: number, limit: number): PaginationMetadata => {
   const totalPages = Math.max(1, Math.ceil(total / limit));
-
-  return {
-    page,
-    limit,
-    total,
-    totalPages,
-    hasNext: page < totalPages,
-    hasPrevious: page > 1,
-  };
+  return { page, limit, total, totalPages, hasNext: page < totalPages, hasPrevious: page > 1 };
 };
 
-const serializeCategory = (
-  category: CategorySummarySource,
-): CategorySummary => ({
+const serializeCategory = (category: CategorySummarySource): CategorySummary => ({
   id: String(category._id),
   name: category.name,
   slug: category.slug,
@@ -137,25 +130,13 @@ const serializeCategory = (
   isActive: category.isActive,
 });
 
-export const loadCategorySummaries = async (
-  categoryIds: Types.ObjectId[],
-): Promise<Map<string, CategorySummary>> => {
+export const loadCategorySummaries = async (categoryIds: Types.ObjectId[]): Promise<Map<string, CategorySummary>> => {
   const uniqueIds = [...new Set(categoryIds.map((id) => id.toString()))];
-
-  if (uniqueIds.length === 0) {
-    return new Map();
-  }
-
+  if (uniqueIds.length === 0) return new Map();
   const categories = await WasteCategory.find({ _id: { $in: uniqueIds } })
     .select("name slug imageUrl isActive")
     .lean();
-
-  return new Map(
-    categories.map((category) => [
-      String(category._id),
-      serializeCategory(category),
-    ]),
-  );
+  return new Map(categories.map((category) => [String(category._id), serializeCategory(category as CategorySummarySource)]));
 };
 
 export const serializeCollectionRequest = (
@@ -175,29 +156,29 @@ export const serializeCollectionRequest = (
   paymentStatus: request.paymentStatus ?? "UNPAID",
   estimatedAmount: request.estimatedAmount ?? null,
   finalAmount: request.finalAmount ?? null,
+  rejectionReason: request.rejectionReason ?? null,
+  reviewedAt: request.reviewedAt ?? null,
+  reviewedBy: request.reviewedBy ? String(request.reviewedBy) : null,
   createdAt: request.createdAt,
   updatedAt: request.updatedAt,
 });
 
-type PopulatedUser = { _id: Types.ObjectId; name?: string; email?: string; role?: string } | null;
+type PopulatedUser = { _id: Types.ObjectId; name?: string; email?: string; role?: string; isActive?: boolean } | null;
 type PopulatedCategory = CategorySummarySource | null;
 
-interface PopulatedAdminRequest extends Omit<ICollectionRequest, "customer" | "wasteCategory" | "assignedOperator"> {
+interface PopulatedAdminRequest extends Omit<ICollectionRequest, "customer" | "wasteCategory" | "assignedOperator" | "reviewedBy"> {
   _id: Types.ObjectId;
   customer: PopulatedUser;
   wasteCategory: PopulatedCategory;
   assignedOperator: PopulatedUser;
+  reviewedBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 const serializeAdminCustomer = (user: PopulatedUser): CustomerSummary | null => {
   if (!user?._id) return null;
-  return {
-    id: String(user._id),
-    name: user.name ?? "Unknown customer",
-    ...(user.email ? { email: user.email } : {}),
-  };
+  return { id: String(user._id), name: user.name ?? "Unknown customer", ...(user.email ? { email: user.email } : {}) };
 };
 
 const serializeAdminOperator = (user: PopulatedUser): OperatorSummary | null => {
@@ -207,6 +188,7 @@ const serializeAdminOperator = (user: PopulatedUser): OperatorSummary | null => 
     name: user.name ?? "Unknown operator",
     email: user.email ?? "",
     role: "OPERATOR",
+    isActive: user.isActive !== false,
   };
 };
 
@@ -229,6 +211,9 @@ const serializeAdminListItem = (request: PopulatedAdminRequest): AdminCollection
   pickupAddress: request.pickupAddress,
   preferredPickupDate: request.preferredPickupDate,
   preferredPickupTime: request.preferredPickupTime,
+  rejectionReason: request.rejectionReason ?? null,
+  reviewedAt: request.reviewedAt ?? null,
+  reviewedBy: request.reviewedBy ? String(request.reviewedBy) : null,
   createdAt: request.createdAt,
   updatedAt: request.updatedAt,
 });
@@ -244,18 +229,10 @@ export const createCollectionRequest = async (
   categoryId: Types.ObjectId,
   input: CreateCollectionRequestInput,
 ): Promise<CollectionRequestResponse> => {
-  const category = await WasteCategory.findOne({
-    _id: categoryId,
-    isActive: true,
-  }).select("name slug imageUrl isActive");
-
+  const category = await WasteCategory.findOne({ _id: categoryId, isActive: true }).select("name slug imageUrl isActive");
   if (!category) {
     const categoryExists = await WasteCategory.exists({ _id: categoryId });
-
-    throw new ApiError(
-      400,
-      categoryExists ? "Category is not available" : "Category not found",
-    );
+    throw new ApiError(400, categoryExists ? "Category is not available" : "Category not found");
   }
 
   const request = await CollectionRequest.create({
@@ -267,18 +244,11 @@ export const createCollectionRequest = async (
     pickupAddress: input.pickupAddress,
     preferredPickupDate: input.preferredPickupDate,
     preferredPickupTime: input.preferredPickupTime,
-    ...(input.additionalNotes === undefined
-      ? {}
-      : { additionalNotes: input.additionalNotes }),
-    // No pricing rule exists in the current domain schema. Never infer a
-    // price from the category, quantity or unit, so the estimate stays null.
+    ...(input.additionalNotes === undefined ? {} : { additionalNotes: input.additionalNotes }),
     estimatedAmount: null,
   });
 
-  return serializeCollectionRequest(
-    request,
-    new Map([[String(category._id), serializeCategory(category)]]),
-  );
+  return serializeCollectionRequest(request, new Map([[String(category._id), serializeCategory(category as CategorySummarySource)]]));
 };
 
 export const listCollectionRequests = async (
@@ -286,29 +256,15 @@ export const listCollectionRequests = async (
   query: ListCollectionRequestsQuery,
 ): Promise<CollectionRequestListResult> => {
   const filter: QueryFilter<ICollectionRequest> = { customer: customerId };
-
-  if (query.status) {
-    filter.collectionStatus = query.status;
-  }
-
+  if (query.status) filter.collectionStatus = query.status;
   const skip = (query.page - 1) * query.limit;
-
   const [requests, total] = await Promise.all([
-    CollectionRequest.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(skip)
-      .limit(query.limit),
+    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
-
-  const categories = await loadCategorySummaries(
-    requests.map((request) => request.wasteCategory),
-  );
-
+  const categories = await loadCategorySummaries(requests.map((request) => request.wasteCategory));
   return {
-    collectionRequests: requests.map((request) =>
-      serializeCollectionRequest(request, categories),
-    ),
+    collectionRequests: requests.map((request) => serializeCollectionRequest(request, categories)),
     pagination: buildPagination(total, query.page, query.limit),
   };
 };
@@ -317,7 +273,6 @@ export const listCollectionRequestsForAdmin = async (
   query: AdminListCollectionRequestsQuery,
 ): Promise<AdminCollectionRequestListResult> => {
   const filter: QueryFilter<ICollectionRequest> = {};
-
   if (query.collectionStatus) filter.collectionStatus = query.collectionStatus;
   if (query.paymentStatus) filter.paymentStatus = query.paymentStatus;
   if (query.category) filter.wasteCategory = toObjectId(query.category, "category id");
@@ -351,7 +306,7 @@ export const listCollectionRequestsForAdmin = async (
       .select("-__v")
       .populate("customer", "name email role")
       .populate("wasteCategory", "name slug imageUrl isActive")
-      .populate("assignedOperator", "name email role")
+      .populate("assignedOperator", "name email role isActive")
       .sort({ createdAt: -1, _id: -1 })
       .skip(skip)
       .limit(query.limit)
@@ -359,10 +314,7 @@ export const listCollectionRequestsForAdmin = async (
     CollectionRequest.countDocuments(filter),
   ]);
 
-  return {
-    collectionRequests: requests.map(serializeAdminListItem),
-    pagination: buildPagination(total, query.page, query.limit),
-  };
+  return { collectionRequests: requests.map(serializeAdminListItem), pagination: buildPagination(total, query.page, query.limit) };
 };
 
 export const getCollectionRequestById = async (
@@ -370,30 +322,19 @@ export const getCollectionRequestById = async (
   id: Types.ObjectId,
 ): Promise<CollectionRequestResponse> => {
   const request = await CollectionRequest.findOne({ _id: id, customer: customerId });
-
-  if (!request) {
-    throw new ApiError(404, "Collection request not found");
-  }
-
+  if (!request) throw new ApiError(404, "Collection request not found");
   const categories = await loadCategorySummaries([request.wasteCategory]);
-
   return serializeCollectionRequest(request, categories);
 };
 
-export const getCollectionRequestByIdForAdmin = async (
-  id: Types.ObjectId,
-): Promise<AdminCollectionRequestDetail> => {
+export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Promise<AdminCollectionRequestDetail> => {
   const request = await CollectionRequest.findById(id)
     .select("-__v")
     .populate("customer", "name email role")
     .populate("wasteCategory", "name slug imageUrl isActive")
-    .populate("assignedOperator", "name email role")
+    .populate("assignedOperator", "name email role isActive")
     .lean<PopulatedAdminRequest | null>();
-
-  if (!request) {
-    throw new ApiError(404, "Collection request not found");
-  }
-
+  if (!request) throw new ApiError(404, "Collection request not found");
   return serializeAdminDetail(request);
 };
 
@@ -402,34 +343,142 @@ export const cancelCollectionRequest = async (
   id: Types.ObjectId,
 ): Promise<CollectionRequestResponse> => {
   const request = await CollectionRequest.findOneAndUpdate(
-    {
-      _id: id,
-      customer: customerId,
-      collectionStatus: { $in: CANCELLABLE_STATUSES },
-    },
+    { _id: id, customer: customerId, collectionStatus: { $in: CANCELLABLE_STATUSES } },
     { $set: { collectionStatus: "CANCELLED" } },
     { returnDocument: "after", runValidators: true },
   );
 
   if (!request) {
-    const existing = await CollectionRequest.findOne({
-      _id: id,
-      customer: customerId,
-    })
-      .select("collectionStatus")
-      .lean();
-
-    if (!existing) {
-      throw new ApiError(404, "Collection request not found");
-    }
-
-    throw new ApiError(
-      409,
-      `This request cannot be cancelled while it is ${existing.collectionStatus}`,
-    );
+    const existing = await CollectionRequest.findOne({ _id: id, customer: customerId }).select("collectionStatus").lean();
+    if (!existing) throw new ApiError(404, "Collection request not found");
+    throw new ApiError(409, `This request cannot be cancelled while it is ${existing.collectionStatus}`);
   }
 
   const categories = await loadCategorySummaries([request.wasteCategory]);
-
   return serializeCollectionRequest(request, categories);
 };
+
+const loadPopulatedAdminRequest = async (id: Types.ObjectId): Promise<AdminCollectionRequestDetail> => {
+  return getCollectionRequestByIdForAdmin(id);
+};
+
+const rejectInvalidReviewState = (status: CollectionStatus): never => {
+  if (status === "REJECTED") throw new ApiError(409, "This request has already been rejected");
+  if (status === "APPROVED") throw new ApiError(409, "This request has already been approved");
+  if (status === "ASSIGNED" || status === "IN_PROGRESS" || status === "COLLECTED" || status === "COMPLETED") {
+    throw new ApiError(409, `This request cannot be reviewed while it is ${status}`);
+  }
+  if (status === "CANCELLED") throw new ApiError(409, "Cancelled requests cannot be reviewed");
+  throw new ApiError(409, `This request cannot be reviewed while it is ${status}`);
+};
+
+export const approveCollectionRequest = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+  input: ApproveCollectionRequestInput,
+): Promise<AdminCollectionRequestDetail> => {
+  const now = new Date();
+  const operatorId = input.operatorId ? toObjectId(input.operatorId, "operator id") : null;
+
+  if (operatorId) {
+    await ensureActiveOperatorExistsForAssignment(operatorId);
+  }
+
+  // Atomic conditional update prevents double-review/races and, when assigning,
+  // makes approval+assignment a single DB operation (no partial state).
+  const update = operatorId
+    ? {
+        $set: {
+          collectionStatus: "ASSIGNED" as const,
+          assignedOperator: operatorId,
+          reviewedAt: now,
+          reviewedBy: adminId,
+          rejectionReason: null,
+        },
+      }
+    : {
+        $set: {
+          collectionStatus: "APPROVED" as const,
+          reviewedAt: now,
+          reviewedBy: adminId,
+          rejectionReason: null,
+        },
+      };
+
+  const updated = await CollectionRequest.findOneAndUpdate(
+    { _id: requestId, collectionStatus: { $in: [...REVIEWABLE_STATUSES] } },
+    update,
+    { returnDocument: "after", runValidators: true },
+  ).select("customer assignedOperator").lean();
+
+  if (!updated) {
+    const existing = await CollectionRequest.findById(requestId).select("collectionStatus").lean();
+    if (!existing) throw new ApiError(404, "Collection request not found");
+    return rejectInvalidReviewState(existing.collectionStatus);
+  }
+  const approvedRequest = updated;
+
+  // Best-effort notifications; never fail the main operation.
+  await emitNotificationSafely({
+    userId: approvedRequest.customer as Types.ObjectId,
+    title: "Collection request approved",
+    message: `Your collection request ${String(requestId)} was approved.`,
+    type: "REQUEST_APPROVED",
+    relatedRequestId: requestId,
+    dedupeKey: `collection-request:${String(requestId)}:approved:${String(approvedRequest.customer)}`,
+  });
+
+  if (operatorId && updated.assignedOperator) {
+    await emitNotificationSafely({
+      userId: approvedRequest.assignedOperator as Types.ObjectId,
+      title: "New collection assignment",
+      message: `You were assigned to collection request ${String(requestId)}.`,
+      type: "OPERATOR_ASSIGNED",
+      relatedRequestId: requestId,
+      dedupeKey: `collection-request:${String(requestId)}:assigned:${String(approvedRequest.assignedOperator)}`,
+    });
+  }
+
+  return loadPopulatedAdminRequest(requestId);
+};
+
+export const rejectCollectionRequest = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+  input: RejectCollectionRequestInput,
+): Promise<AdminCollectionRequestDetail> => {
+  const now = new Date();
+  const updated = await CollectionRequest.findOneAndUpdate(
+    { _id: requestId, collectionStatus: { $in: [...REVIEWABLE_STATUSES] } },
+    {
+      $set: {
+        collectionStatus: "REJECTED",
+        rejectionReason: input.reason.trim(),
+        reviewedAt: now,
+        reviewedBy: adminId,
+      },
+    },
+    { returnDocument: "after", runValidators: true },
+  ).select("customer").lean();
+
+  if (!updated) {
+    const existing = await CollectionRequest.findById(requestId).select("collectionStatus").lean();
+    if (!existing) throw new ApiError(404, "Collection request not found");
+    return rejectInvalidReviewState(existing.collectionStatus);
+  }
+  const rejectedRequest = updated;
+
+  await emitNotificationSafely({
+    userId: rejectedRequest.customer as Types.ObjectId,
+    title: "Collection request rejected",
+    message: `Your collection request ${String(requestId)} was rejected. Reason: ${input.reason.trim()}`,
+    type: "REQUEST_REJECTED",
+    relatedRequestId: requestId,
+    dedupeKey: `collection-request:${String(requestId)}:rejected:${String(rejectedRequest.customer)}`,
+  });
+
+  return loadPopulatedAdminRequest(requestId);
+};
+
+
+

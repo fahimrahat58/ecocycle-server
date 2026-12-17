@@ -1,4 +1,5 @@
-import { Types, type QueryFilter } from "mongoose";
+﻿import mongoose, { Types, type QueryFilter } from "mongoose";
+import { hashPassword } from "better-auth/crypto";
 import {
   CollectionRequest,
   User,
@@ -7,6 +8,7 @@ import {
   type IUser,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
+import { getDuplicateKeyValue, isDuplicateKeyError } from "../../utils/mongo-error.js";
 import { escapeRegex } from "../../utils/validation.js";
 import {
   buildPagination,
@@ -17,37 +19,38 @@ import {
   type CollectionRequestResponse,
   type PaginationMetadata,
 } from "../collection-requests/collectionRequest.service.js";
+import { emitNotificationSafely } from "../notifications/notification.service.js";
 import {
   OPERATOR_UPDATABLE_STATUSES,
   type AssignOperatorInput,
+  type CreateOperatorInput,
   type ListMyAssignmentsQuery,
   type ListOperatorsQuery,
+  type SetOperatorActiveInput,
   type UpdateAssignmentStatusInput,
+  type UpdateOperatorInput,
 } from "./operatorWorkflow.validation.js";
 
 type OperatorUpdatableStatus = (typeof OPERATOR_UPDATABLE_STATUSES)[number];
 
-type OperatorSummarySource = Pick<
-  IUser,
-  "name" | "email" | "role"
-> & {
+type OperatorSummarySource = Pick<IUser, "name" | "email" | "role"> & {
   _id: Types.ObjectId;
+  isActive?: boolean;
+  phoneNumber?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
 };
 
 type CustomerSummarySource = Pick<IUser, "name"> & {
   _id: Types.ObjectId;
 };
 
-// An initial assignment starts from PENDING only. Reassignment may happen
-// while work is active, but never after collection or in a terminal state.
-const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["PENDING"];
+const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "APPROVED"];
 const REASSIGNABLE_STATUSES: readonly CollectionStatus[] = [
   "ASSIGNED",
   "IN_PROGRESS",
 ];
 
-// The only status changes an operator may make. COMPLETED is intentionally
-// excluded: there is no verification/payment rule that permits it yet.
 const OPERATOR_TRANSITIONS: Record<
   OperatorUpdatableStatus,
   readonly CollectionStatus[]
@@ -61,6 +64,10 @@ export interface OperatorSummary {
   name: string;
   email: string;
   role: "OPERATOR";
+  isActive: boolean;
+  phoneNumber?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 export interface CustomerSummary {
@@ -83,18 +90,31 @@ export interface AssignmentListResult {
   pagination: PaginationMetadata;
 }
 
-const serializeOperator = (
-  operator: OperatorSummarySource,
-): OperatorSummary => ({
+export interface OperatorDetailResult {
+  operator: OperatorSummary;
+  stats: {
+    totalAssigned: number;
+    activeAssignments: number;
+    collectedAssignments: number;
+    completedAssignments: number;
+  };
+}
+
+export const isOperatorActive = (user: Pick<IUser, "isActive"> | null | undefined): boolean =>
+  user?.isActive !== false;
+
+const serializeOperator = (operator: OperatorSummarySource): OperatorSummary => ({
   id: String(operator._id),
   name: operator.name,
   email: operator.email,
   role: "OPERATOR",
+  isActive: isOperatorActive(operator),
+  ...(operator.phoneNumber ? { phoneNumber: operator.phoneNumber } : {}),
+  ...(operator.createdAt ? { createdAt: operator.createdAt } : {}),
+  ...(operator.updatedAt ? { updatedAt: operator.updatedAt } : {}),
 });
 
-const serializeCustomer = (
-  customer: CustomerSummarySource,
-): CustomerSummary => ({
+const serializeCustomer = (customer: CustomerSummarySource): CustomerSummary => ({
   id: String(customer._id),
   name: customer.name,
 });
@@ -103,50 +123,26 @@ const loadOperatorSummaries = async (
   operatorIds: Types.ObjectId[],
 ): Promise<Map<string, OperatorSummary>> => {
   const uniqueIds = [...new Set(operatorIds.map((id) => id.toString()))];
+  if (uniqueIds.length === 0) return new Map();
 
-  if (uniqueIds.length === 0) {
-    return new Map();
-  }
-
-  const operators = await User.find({
-    _id: { $in: uniqueIds },
-    role: "OPERATOR",
-  })
-    .select("name email role")
+  const operators = await User.find({ _id: { $in: uniqueIds }, role: "OPERATOR" })
+    .select("name email role isActive phoneNumber createdAt updatedAt")
     .lean();
 
-  return new Map(
-    operators.map((operator) => [
-      String(operator._id),
-      serializeOperator(operator),
-    ]),
-  );
+  return new Map(operators.map((operator) => [String(operator._id), serializeOperator(operator as OperatorSummarySource)]));
 };
 
 const loadCustomerSummaries = async (
   customerIds: Types.ObjectId[],
 ): Promise<Map<string, CustomerSummary>> => {
   const uniqueIds = [...new Set(customerIds.map((id) => id.toString()))];
+  if (uniqueIds.length === 0) return new Map();
 
-  if (uniqueIds.length === 0) {
-    return new Map();
-  }
-
-  // Deliberately select only non-sensitive display data. Password hashes,
-  // Better Auth account/session data, email and phone number are excluded.
-  const customers = await User.find({
-    _id: { $in: uniqueIds },
-    role: "CUSTOMER",
-  })
+  const customers = await User.find({ _id: { $in: uniqueIds }, role: "CUSTOMER" })
     .select("name")
     .lean();
 
-  return new Map(
-    customers.map((customer) => [
-      String(customer._id),
-      serializeCustomer(customer),
-    ]),
-  );
+  return new Map(customers.map((customer) => [String(customer._id), serializeCustomer(customer as CustomerSummarySource)]));
 };
 
 const loadAssignmentRelations = async (requests: CollectionRequestDocument[]) => {
@@ -154,12 +150,9 @@ const loadAssignmentRelations = async (requests: CollectionRequestDocument[]) =>
     loadCategorySummaries(requests.map((request) => request.wasteCategory)),
     loadCustomerSummaries(requests.map((request) => request.customer)),
     loadOperatorSummaries(
-      requests.flatMap((request) =>
-        request.assignedOperator ? [request.assignedOperator] : [],
-      ),
+      requests.flatMap((request) => (request.assignedOperator ? [request.assignedOperator] : [])),
     ),
   ]);
-
   return { categories, customers, operators };
 };
 
@@ -170,7 +163,6 @@ const serializeAssignment = (
   operators: Map<string, OperatorSummary>,
 ): OperatorAssignmentResponse => {
   const base = serializeCollectionRequest(request, categories);
-
   return {
     ...base,
     customer: customers.get(String(request.customer)) ?? null,
@@ -181,52 +173,46 @@ const serializeAssignment = (
 const serializeAssignmentList = async (
   requests: CollectionRequestDocument[],
 ): Promise<OperatorAssignmentResponse[]> => {
-  const { categories, customers, operators } =
-    await loadAssignmentRelations(requests);
-
-  return requests.map((request) =>
-    serializeAssignment(request, categories, customers, operators),
-  );
+  const { categories, customers, operators } = await loadAssignmentRelations(requests);
+  return requests.map((request) => serializeAssignment(request, categories, customers, operators));
 };
 
-const ensureOperatorExists = async (
-  operatorId: Types.ObjectId,
-): Promise<OperatorSummary> => {
-  const operator = await User.findOne({
-    _id: operatorId,
-    role: "OPERATOR",
-  })
-    .select("name email role")
+const ensureOperatorRecordExists = async (operatorId: Types.ObjectId) => {
+  const operator = await User.findOne({ _id: operatorId, role: "OPERATOR" })
+    .select("name email role isActive phoneNumber createdAt updatedAt")
     .lean();
-
   if (!operator) {
-    throw new ApiError(
-      400,
-      "Operator not found or does not have the OPERATOR role",
-    );
+    throw new ApiError(400, "Operator not found or does not have the OPERATOR role");
   }
+  return operator as OperatorSummarySource;
+};
 
+const ensureActiveOperatorExists = async (operatorId: Types.ObjectId): Promise<OperatorSummary> => {
+  const operator = await ensureOperatorRecordExists(operatorId);
+  if (!isOperatorActive(operator)) {
+    throw new ApiError(400, "Operator is inactive and cannot be assigned new work");
+  }
   return serializeOperator(operator);
+};
+
+export const ensureActiveOperatorAccess = async (operatorId: Types.ObjectId): Promise<void> => {
+  const operator = await User.findOne({ _id: operatorId, role: "OPERATOR" }).select("isActive role").lean();
+  if (!operator || !isOperatorActive(operator)) {
+    throw new ApiError(403, "Operator account is inactive");
+  }
 };
 
 const getRequestState = async (requestId: Types.ObjectId) => {
   return CollectionRequest.findById(requestId)
-    .select("collectionStatus assignedOperator")
+    .select("collectionStatus assignedOperator customer")
     .lean();
 };
 
 const rejectTerminalAssignment = (status: CollectionStatus): void => {
-  if (status === "CANCELLED") {
-    throw new ApiError(409, "Cancelled requests cannot be assigned");
-  }
-
-  if (status === "COMPLETED") {
-    throw new ApiError(409, "Completed requests cannot be assigned");
-  }
-
-  if (status === "COLLECTED") {
-    throw new ApiError(409, "Collected requests cannot be reassigned");
-  }
+  if (status === "CANCELLED") throw new ApiError(409, "Cancelled requests cannot be assigned");
+  if (status === "COMPLETED") throw new ApiError(409, "Completed requests cannot be assigned");
+  if (status === "COLLECTED") throw new ApiError(409, "Collected requests cannot be reassigned");
+  if (status === "REJECTED") throw new ApiError(409, "Rejected requests cannot be assigned");
 };
 
 const ensureOwnedAssignmentForError = async (
@@ -237,34 +223,35 @@ const ensureOwnedAssignmentForError = async (
     .select("assignedOperator collectionStatus")
     .lean();
 
-  if (
-    !existing ||
-    !existing.assignedOperator ||
-    String(existing.assignedOperator) !== operatorId.toHexString()
-  ) {
+  if (!existing || !existing.assignedOperator || String(existing.assignedOperator) !== operatorId.toHexString()) {
     throw new ApiError(404, "Assignment not found");
   }
-
-  throw new ApiError(
-    409,
-    `Cannot change status while the request is ${existing.collectionStatus}`,
-  );
+  throw new ApiError(409, `Cannot change status while the request is ${existing.collectionStatus}`);
 };
 
-export const listAvailableOperators = async (
-  query: ListOperatorsQuery,
-): Promise<OperatorListResult> => {
+export const listAvailableOperators = async (query: ListOperatorsQuery): Promise<OperatorListResult> => {
   const filter: QueryFilter<IUser> = { role: "OPERATOR" };
+  const andClauses: QueryFilter<IUser>[] = [];
 
   if (query.search) {
-    filter.name = { $regex: escapeRegex(query.search), $options: "i" };
+    const rx = new RegExp(escapeRegex(query.search), "i");
+    andClauses.push({ $or: [{ name: rx }, { email: rx }, { phoneNumber: rx }] });
+  }
+
+  if (query.activeOnly === "true" || query.active === "true") {
+    andClauses.push({ $or: [{ isActive: { $ne: false } }, { isActive: { $exists: false } }] });
+  } else if (query.active === "false") {
+    filter.isActive = false;
+  }
+
+  if (andClauses.length > 0) {
+    filter.$and = andClauses;
   }
 
   const skip = (query.page - 1) * query.limit;
-
   const [operators, total] = await Promise.all([
     User.find(filter)
-      .select("name email role")
+      .select("name email role isActive phoneNumber createdAt updatedAt")
       .sort({ createdAt: -1, _id: -1 })
       .skip(skip)
       .limit(query.limit)
@@ -273,9 +260,198 @@ export const listAvailableOperators = async (
   ]);
 
   return {
-    operators: operators.map(serializeOperator),
+    operators: operators.map((operator) => serializeOperator(operator as OperatorSummarySource)),
     pagination: buildPagination(total, query.page, query.limit),
   };
+};
+
+export const getOperatorById = async (operatorId: Types.ObjectId): Promise<OperatorDetailResult> => {
+  const operator = await ensureOperatorRecordExists(operatorId);
+  const [totalAssigned, activeAssignments, collectedAssignments, completedAssignments] = await Promise.all([
+    CollectionRequest.countDocuments({ assignedOperator: operatorId }),
+    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: { $in: ["ASSIGNED", "IN_PROGRESS"] } }),
+    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: "COLLECTED" }),
+    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: "COMPLETED" }),
+  ]);
+  return {
+    operator: serializeOperator(operator),
+    stats: { totalAssigned, activeAssignments, collectedAssignments, completedAssignments },
+  };
+};
+
+export const listOperatorAssignmentsForAdmin = async (
+  operatorId: Types.ObjectId,
+  query: ListMyAssignmentsQuery,
+): Promise<AssignmentListResult> => {
+  await ensureOperatorRecordExists(operatorId);
+  // Admin may view assignments for inactive operators too; do NOT require active operator access.
+  const filter: QueryFilter<ICollectionRequest> = { assignedOperator: operatorId };
+  if (query.status) filter.collectionStatus = query.status;
+  const skip = (query.page - 1) * query.limit;
+  const [requests, total] = await Promise.all([
+    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+    CollectionRequest.countDocuments(filter),
+  ]);
+  return {
+    assignments: await serializeAssignmentList(requests),
+    pagination: buildPagination(total, query.page, query.limit),
+  };
+};
+
+const createOperatorInBetterAuthCollections = async (input: CreateOperatorInput) => {
+  const db = mongoose.connection.db;
+  if (!db) throw new ApiError(500, "Database is not available");
+
+  const users = db.collection("user");
+  const accounts = db.collection("account");
+  const email = input.email.trim().toLowerCase();
+  const name = input.name.trim();
+  const phoneNumber = input.phoneNumber?.trim();
+
+  const existing = await users.findOne({ email }, { projection: { _id: 1 } });
+  if (existing) {
+    throw new ApiError(409, "An account with this email already exists", { field: "email" });
+  }
+
+  const now = new Date();
+  const userId = new Types.ObjectId();
+  const userDoc: Record<string, unknown> = {
+    _id: userId,
+    name,
+    email,
+    emailVerified: false,
+    image: null,
+    role: "OPERATOR",
+    isActive: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (phoneNumber) userDoc.phoneNumber = phoneNumber;
+
+  // Hash before insert; never persist plaintext.
+  const passwordHash = await hashPassword(input.password);
+
+  const session = await mongoose.startSession();
+  try {
+    let created = false;
+    try {
+      await session.withTransaction(async () => {
+        await users.insertOne(userDoc, { session });
+        await accounts.insertOne(
+          {
+            accountId: userId.toString(),
+            providerId: "credential",
+            userId,
+            password: passwordHash,
+            createdAt: now,
+            updatedAt: now,
+          },
+          { session },
+        );
+      });
+      created = true;
+    } catch (txError) {
+      // Standalone MongoDB (common in dev/test) may not support transactions.
+      const msg = txError instanceof Error ? txError.message : "";
+      if (!/Transaction numbers are only allowed|replica set|mongos/i.test(msg)) {
+        throw txError;
+      }
+      await users.insertOne(userDoc);
+      try {
+        await accounts.insertOne({
+          accountId: userId.toString(),
+          providerId: "credential",
+          userId,
+          password: passwordHash,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } catch (accountError) {
+        await users.deleteOne({ _id: userId });
+        throw accountError;
+      }
+      created = true;
+    }
+
+    if (!created) throw new ApiError(500, "Failed to create operator");
+  } finally {
+    await session.endSession();
+  }
+
+  return {
+    _id: userId,
+    name,
+    email,
+    role: "OPERATOR" as const,
+    isActive: true,
+    ...(phoneNumber ? { phoneNumber } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+};
+
+export const createOperator = async (input: CreateOperatorInput): Promise<OperatorSummary> => {
+  try {
+    const created = await createOperatorInBetterAuthCollections(input);
+    return serializeOperator(created);
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const value = getDuplicateKeyValue(error);
+      if (value && value.includes("@")) {
+        throw new ApiError(409, "An account with this email already exists", { field: "email" });
+      }
+      throw new ApiError(409, "Operator could not be created because a unique field already exists");
+    }
+    throw error;
+  }
+};
+
+export const updateOperator = async (
+  operatorId: Types.ObjectId,
+  input: UpdateOperatorInput,
+): Promise<OperatorSummary> => {
+  const existing = await ensureOperatorRecordExists(operatorId);
+  const update: Record<string, unknown> = {};
+  if (input.name !== undefined) update.name = input.name.trim();
+  if (input.email !== undefined) {
+    const email = input.email.trim().toLowerCase();
+    const conflict = await User.findOne({ _id: { $ne: operatorId }, email }).select("_id").lean();
+    if (conflict) throw new ApiError(409, "An account with this email already exists", { field: "email" });
+    update.email = email;
+  }
+  if (input.phoneNumber !== undefined) {
+    const phone = input.phoneNumber === null ? undefined : input.phoneNumber.trim();
+    if (phone) update.phoneNumber = phone;
+    else update.phoneNumber = undefined;
+  }
+
+  const updated = await User.findOneAndUpdate(
+    { _id: operatorId, role: "OPERATOR" },
+    { $set: update },
+    { returnDocument: "after", runValidators: true },
+  )
+    .select("name email role isActive phoneNumber createdAt updatedAt")
+    .lean();
+
+  if (!updated) throw new ApiError(404, "Operator not found");
+  return serializeOperator(updated as OperatorSummarySource);
+};
+
+export const setOperatorActive = async (
+  operatorId: Types.ObjectId,
+  input: SetOperatorActiveInput,
+): Promise<OperatorSummary> => {
+  await ensureOperatorRecordExists(operatorId);
+  const updated = await User.findOneAndUpdate(
+    { _id: operatorId, role: "OPERATOR" },
+    { $set: { isActive: input.isActive } },
+    { returnDocument: "after", runValidators: true },
+  )
+    .select("name email role isActive phoneNumber createdAt updatedAt")
+    .lean();
+
+  if (!updated) throw new ApiError(404, "Operator not found");
+  return serializeOperator(updated as OperatorSummarySource);
 };
 
 export const assignOperator = async (
@@ -283,19 +459,12 @@ export const assignOperator = async (
   input: AssignOperatorInput,
 ): Promise<OperatorAssignmentResponse> => {
   const operatorId = new Types.ObjectId(input.operatorId);
-  await ensureOperatorExists(operatorId);
-
+  const activeOperator = await ensureActiveOperatorExists(operatorId);
   const existing = await getRequestState(requestId);
 
-  if (!existing) {
-    throw new ApiError(404, "Collection request not found");
-  }
-
+  if (!existing) throw new ApiError(404, "Collection request not found");
   rejectTerminalAssignment(existing.collectionStatus);
-
-  if (existing.assignedOperator) {
-    throw new ApiError(409, "This request already has an assigned operator");
-  }
+  if (existing.assignedOperator) throw new ApiError(409, "This request already has an assigned operator");
 
   const updated = await CollectionRequest.findOneAndUpdate(
     {
@@ -303,26 +472,32 @@ export const assignOperator = async (
       assignedOperator: null,
       collectionStatus: { $in: [...ASSIGNABLE_STATUSES] },
     },
-    {
-      $set: {
-        assignedOperator: operatorId,
-        collectionStatus: "ASSIGNED",
-      },
-    },
+    { $set: { assignedOperator: operatorId, collectionStatus: "ASSIGNED" } },
     { returnDocument: "after", runValidators: true },
   );
 
   if (!updated) {
+    const latest = await getRequestState(requestId);
+    if (!latest) throw new ApiError(404, "Collection request not found");
+    rejectTerminalAssignment(latest.collectionStatus);
+    if (latest.assignedOperator) throw new ApiError(409, "This request already has an assigned operator");
     throw new ApiError(409, "Request is no longer available for assignment");
   }
 
+  await emitNotificationSafely({
+    userId: operatorId,
+    title: "New collection assignment",
+    message: `You were assigned to collection request ${String(updated._id)}.`,
+    type: "OPERATOR_ASSIGNED",
+    relatedRequestId: updated._id as Types.ObjectId,
+    dedupeKey: `collection-request:${String(updated._id)}:assigned:${operatorId.toHexString()}`,
+  });
+
   const relations = await loadAssignmentRelations([updated]);
-  return serializeAssignment(
-    updated,
-    relations.categories,
-    relations.customers,
-    relations.operators,
-  );
+  // Ensure active operator summary is present even if lookup races oddly.
+  const serialized = serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
+  if (!serialized.assignedOperator) serialized.assignedOperator = activeOperator;
+  return serialized;
 };
 
 export const reassignOperator = async (
@@ -330,71 +505,66 @@ export const reassignOperator = async (
   input: AssignOperatorInput,
 ): Promise<OperatorAssignmentResponse> => {
   const operatorId = new Types.ObjectId(input.operatorId);
-  await ensureOperatorExists(operatorId);
-
+  const activeOperator = await ensureActiveOperatorExists(operatorId);
   const existing = await getRequestState(requestId);
 
-  if (!existing) {
-    throw new ApiError(404, "Collection request not found");
-  }
-
+  if (!existing) throw new ApiError(404, "Collection request not found");
   rejectTerminalAssignment(existing.collectionStatus);
-
-  if (!existing.assignedOperator) {
-    throw new ApiError(409, "This request does not have an operator to reassign");
-  }
-
+  if (!existing.assignedOperator) throw new ApiError(409, "This request does not have an operator to reassign");
   if (String(existing.assignedOperator) === operatorId.toHexString()) {
     throw new ApiError(409, "This operator is already assigned to the request");
   }
 
-  // Only the operator reference changes. Status and all collection data stay
-  // untouched so an in-progress job keeps its progress when ownership changes.
+  const previousOperatorId = existing.assignedOperator as Types.ObjectId;
   const updated = await CollectionRequest.findOneAndUpdate(
     {
       _id: requestId,
-      assignedOperator: existing.assignedOperator,
+      assignedOperator: previousOperatorId,
       collectionStatus: { $in: [...REASSIGNABLE_STATUSES] },
     },
     { $set: { assignedOperator: operatorId } },
     { returnDocument: "after", runValidators: true },
   );
 
-  if (!updated) {
-    throw new ApiError(409, "Request changed while reassigning operator");
+  if (!updated) throw new ApiError(409, "Request changed while reassigning operator");
+
+  await emitNotificationSafely({
+    userId: operatorId,
+    title: "Collection request reassigned to you",
+    message: `You were assigned to collection request ${String(updated._id)}.`,
+    type: "OPERATOR_ASSIGNED",
+    relatedRequestId: updated._id as Types.ObjectId,
+    dedupeKey: `collection-request:${String(updated._id)}:assigned:${operatorId.toHexString()}`,
+  });
+  if (String(previousOperatorId) !== operatorId.toHexString()) {
+    await emitNotificationSafely({
+      userId: previousOperatorId,
+      title: "Collection request reassigned",
+      message: `Collection request ${String(updated._id)} was reassigned to another operator.`,
+      type: "OPERATOR_REASSIGNED",
+      relatedRequestId: updated._id as Types.ObjectId,
+      dedupeKey: `collection-request:${String(updated._id)}:reassigned-away:${String(previousOperatorId)}:${operatorId.toHexString()}`,
+    });
   }
 
   const relations = await loadAssignmentRelations([updated]);
-  return serializeAssignment(
-    updated,
-    relations.categories,
-    relations.customers,
-    relations.operators,
-  );
+  const serialized = serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
+  if (!serialized.assignedOperator) serialized.assignedOperator = activeOperator;
+  return serialized;
 };
 
 export const listMyAssignments = async (
   operatorId: Types.ObjectId,
   query: ListMyAssignmentsQuery,
 ): Promise<AssignmentListResult> => {
-  const filter: QueryFilter<ICollectionRequest> = {
-    assignedOperator: operatorId,
-  };
-
-  if (query.status) {
-    filter.collectionStatus = query.status;
-  }
-
+  await ensureActiveOperatorAccess(operatorId);
+  const filter: QueryFilter<ICollectionRequest> = { assignedOperator: operatorId };
+  if (query.status) filter.collectionStatus = query.status;
   const skip = (query.page - 1) * query.limit;
-
   const [requests, total] = await Promise.all([
-    CollectionRequest.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(skip)
-      .limit(query.limit),
+    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
-
   return {
     assignments: await serializeAssignmentList(requests),
     pagination: buildPagination(total, query.page, query.limit),
@@ -405,22 +575,11 @@ export const getMyAssignment = async (
   operatorId: Types.ObjectId,
   requestId: Types.ObjectId,
 ): Promise<OperatorAssignmentResponse> => {
-  const request = await CollectionRequest.findOne({
-    _id: requestId,
-    assignedOperator: operatorId,
-  });
-
-  if (!request) {
-    throw new ApiError(404, "Assignment not found");
-  }
-
+  await ensureActiveOperatorAccess(operatorId);
+  const request = await CollectionRequest.findOne({ _id: requestId, assignedOperator: operatorId });
+  if (!request) throw new ApiError(404, "Assignment not found");
   const relations = await loadAssignmentRelations([request]);
-  return serializeAssignment(
-    request,
-    relations.categories,
-    relations.customers,
-    relations.operators,
-  );
+  return serializeAssignment(request, relations.categories, relations.customers, relations.operators);
 };
 
 export const updateAssignmentStatus = async (
@@ -428,9 +587,9 @@ export const updateAssignmentStatus = async (
   requestId: Types.ObjectId,
   input: UpdateAssignmentStatusInput,
 ): Promise<OperatorAssignmentResponse> => {
+  await ensureActiveOperatorAccess(operatorId);
   const targetStatus = input.collectionStatus;
   const allowedFrom = OPERATOR_TRANSITIONS[targetStatus];
-
   const updated = await CollectionRequest.findOneAndUpdate(
     {
       _id: requestId,
@@ -447,21 +606,13 @@ export const updateAssignmentStatus = async (
   }
 
   const relations = await loadAssignmentRelations([updated]);
-  return serializeAssignment(
-    updated,
-    relations.categories,
-    relations.customers,
-    relations.operators,
-  );
+  return serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
 };
 
-// Collection completion means the waste was physically collected. It does not
-// set COMPLETED, because no existing rule permits that transition yet.
 export const completeAssignment = async (
   operatorId: Types.ObjectId,
   requestId: Types.ObjectId,
 ): Promise<OperatorAssignmentResponse> => {
-  return updateAssignmentStatus(operatorId, requestId, {
-    collectionStatus: "COLLECTED",
-  });
+  return updateAssignmentStatus(operatorId, requestId, { collectionStatus: "COLLECTED" });
 };
+

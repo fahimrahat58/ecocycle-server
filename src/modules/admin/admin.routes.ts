@@ -15,9 +15,14 @@ adminDashboardRouter.get(
         _id: null;
         totalCollectionRequests: number;
         pendingRequests: number;
+        requestedRequests: number;
+        approvedRequests: number;
         assignedRequests: number;
         inProgressRequests: number;
         collectedRequests: number;
+        completedRequests: number;
+        cancelledRequests: number;
+        rejectedRequests: number;
         paidRequests: number;
       }>([
         {
@@ -25,9 +30,14 @@ adminDashboardRouter.get(
             _id: null,
             totalCollectionRequests: { $sum: 1 },
             pendingRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "PENDING"] }, 1, 0] } },
+            requestedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "REQUESTED"] }, 1, 0] } },
+            approvedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "APPROVED"] }, 1, 0] } },
             assignedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "ASSIGNED"] }, 1, 0] } },
             inProgressRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "IN_PROGRESS"] }, 1, 0] } },
             collectedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "COLLECTED"] }, 1, 0] } },
+            completedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "COMPLETED"] }, 1, 0] } },
+            cancelledRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "CANCELLED"] }, 1, 0] } },
+            rejectedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "REJECTED"] }, 1, 0] } },
             // Request paymentStatus is synced by existing payment workflows/webhooks.
             paidRequests: { $sum: { $cond: [{ $eq: ["$paymentStatus", "PAID"] }, 1, 0] } },
           },
@@ -42,9 +52,14 @@ adminDashboardRouter.get(
     const counts = requestAgg[0] ?? {
       totalCollectionRequests: 0,
       pendingRequests: 0,
+      requestedRequests: 0,
+      approvedRequests: 0,
       assignedRequests: 0,
       inProgressRequests: 0,
       collectedRequests: 0,
+      completedRequests: 0,
+      cancelledRequests: 0,
+      rejectedRequests: 0,
       paidRequests: 0,
     };
 
@@ -54,9 +69,14 @@ adminDashboardRouter.get(
       data: {
         totalCollectionRequests: counts.totalCollectionRequests,
         pendingRequests: counts.pendingRequests,
+        requestedRequests: counts.requestedRequests,
+        approvedRequests: counts.approvedRequests,
         assignedRequests: counts.assignedRequests,
         inProgressRequests: counts.inProgressRequests,
         collectedRequests: counts.collectedRequests,
+        completedRequests: counts.completedRequests,
+        cancelledRequests: counts.cancelledRequests,
+        rejectedRequests: counts.rejectedRequests,
         paidRequests: counts.paidRequests,
         paidPayments,
         totalOperators,

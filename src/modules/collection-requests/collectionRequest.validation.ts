@@ -111,6 +111,19 @@ export const cancelCollectionRequestSchema = z.preprocess(
   z.object({}).strict(),
 );
 
+export const approveCollectionRequestSchema = z
+  .object({
+    // Optional: admin may approve and assign in one atomic action.
+    operatorId: objectIdFilter("Operator id").optional(),
+  })
+  .strict();
+
+export const rejectCollectionRequestSchema = z
+  .object({
+    reason: z.string().trim().min(5).max(1000),
+  })
+  .strict();
+
 export type CreateCollectionRequestInput = z.infer<
   typeof createCollectionRequestSchema
 >;
@@ -119,4 +132,10 @@ export type ListCollectionRequestsQuery = z.infer<
 >;
 export type AdminListCollectionRequestsQuery = z.infer<
   typeof adminListCollectionRequestsQuerySchema
+>;
+export type ApproveCollectionRequestInput = z.infer<
+  typeof approveCollectionRequestSchema
+>;
+export type RejectCollectionRequestInput = z.infer<
+  typeof rejectCollectionRequestSchema
 >;

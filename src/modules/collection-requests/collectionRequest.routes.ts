@@ -7,33 +7,17 @@ const customerCollectionRequestRouter = Router();
 
 customerCollectionRequestRouter.use(authenticate, authorize("CUSTOMER"));
 
-customerCollectionRequestRouter.post(
-  "/",
-  collectionRequestController.createCollectionRequest,
-);
-customerCollectionRequestRouter.get(
-  "/",
-  collectionRequestController.listCollectionRequests,
-);
-customerCollectionRequestRouter.post(
-  "/:id/cancel",
-  collectionRequestController.cancelCollectionRequest,
-);
-customerCollectionRequestRouter.get(
-  "/:id",
-  collectionRequestController.getCollectionRequestById,
-);
+customerCollectionRequestRouter.post("/", collectionRequestController.createCollectionRequest);
+customerCollectionRequestRouter.get("/", collectionRequestController.listCollectionRequests);
+customerCollectionRequestRouter.post("/:id/cancel", collectionRequestController.cancelCollectionRequest);
+customerCollectionRequestRouter.get("/:id", collectionRequestController.getCollectionRequestById);
 
 const adminCollectionRequestReadRouter = Router();
 
 adminCollectionRequestReadRouter.use(authenticate, authorize("ADMIN"));
-adminCollectionRequestReadRouter.get(
-  "/",
-  collectionRequestController.listCollectionRequestsForAdmin,
-);
-adminCollectionRequestReadRouter.get(
-  "/:id",
-  collectionRequestController.getCollectionRequestByIdForAdmin,
-);
+adminCollectionRequestReadRouter.get("/", collectionRequestController.listCollectionRequestsForAdmin);
+adminCollectionRequestReadRouter.get("/:id", collectionRequestController.getCollectionRequestByIdForAdmin);
+adminCollectionRequestReadRouter.post("/:id/approve", collectionRequestController.approveCollectionRequest);
+adminCollectionRequestReadRouter.post("/:id/reject", collectionRequestController.rejectCollectionRequest);
 
 export { adminCollectionRequestReadRouter, customerCollectionRequestRouter };

@@ -1,14 +1,17 @@
-import mongoose, { type Model, type Types } from "mongoose";
+﻿import mongoose, { type Model, type Types } from "mongoose";
 
 const { Schema, model } = mongoose;
 
 export const COLLECTION_STATUSES = [
   "PENDING",
+  "REQUESTED",
+  "APPROVED",
   "ASSIGNED",
   "IN_PROGRESS",
   "COLLECTED",
   "COMPLETED",
   "CANCELLED",
+  "REJECTED",
 ] as const;
 
 export type CollectionStatus = (typeof COLLECTION_STATUSES)[number];
@@ -30,6 +33,8 @@ export type RequestPaymentStatus = (typeof REQUEST_PAYMENT_STATUSES)[number];
 export interface ICollectionRequest {
   customer: Types.ObjectId;
   wasteCategory: Types.ObjectId;
+  // Optional for backward compatibility with requests created before Phase 7.4.
+  serviceArea?: Types.ObjectId | null;
   wasteDetails: string;
   quantity: number;
   unit: QuantityUnit;
@@ -42,6 +47,10 @@ export interface ICollectionRequest {
   estimatedAmount?: number | null;
   finalAmount?: number | null;
   paymentStatus: RequestPaymentStatus;
+  // Admin review metadata (additive; absent on legacy requests).
+  rejectionReason?: string | null;
+  reviewedAt?: Date | null;
+  reviewedBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -57,6 +66,11 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       type: Schema.Types.ObjectId,
       ref: "WasteCategory",
       required: [true, "Waste category is required"],
+    },
+    serviceArea: {
+      type: Schema.Types.ObjectId,
+      ref: "ServiceArea",
+      default: null,
     },
     wasteDetails: {
       type: String,
@@ -139,6 +153,21 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       },
       default: "UNPAID",
     },
+    rejectionReason: {
+      type: String,
+      trim: true,
+      maxlength: [1000, "Rejection reason cannot exceed 1000 characters"],
+      default: null,
+    },
+    reviewedAt: {
+      type: Date,
+      default: null,
+    },
+    reviewedBy: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -152,6 +181,7 @@ collectionRequestSchema.index({
   createdAt: -1,
 });
 collectionRequestSchema.index({ wasteCategory: 1, createdAt: -1 });
+collectionRequestSchema.index({ serviceArea: 1, createdAt: -1 });
 collectionRequestSchema.index({
   assignedOperator: 1,
   collectionStatus: 1,

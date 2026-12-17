@@ -20,6 +20,11 @@ import {
   customerPaymentRouter,
 } from "../modules/payments/payment.routes.js";
 import { adminDashboardRouter } from "../modules/admin/admin.routes.js";
+import { notificationRouter } from "../modules/notifications/notification.routes.js";
+import {
+  adminServiceAreaRouter,
+  publicServiceAreaRouter,
+} from "../modules/service-areas/serviceArea.routes.js";
 
 const router = Router();
 
@@ -58,6 +63,8 @@ router.get(
 
 router.use("/admin/categories", adminCategoryRouter);
 router.use("/categories", publicCategoryRouter);
+router.use("/admin/service-areas", adminServiceAreaRouter);
+router.use("/service-areas", publicServiceAreaRouter);
 router.use("/customer/collection-requests", customerCollectionRequestRouter);
 router.use("/admin/operators", adminOperatorRouter);
 router.use("/admin/collection-requests", adminCollectionRequestReadRouter);
@@ -67,5 +74,6 @@ router.use("/admin/payments", adminPaymentsReadRouter);
 router.use("/admin/dashboard", adminDashboardRouter);
 router.use("/customer/collection-requests", customerPaymentRouter);
 router.use("/operator/collection-requests", operatorCollectionRequestRouter);
+router.use("/notifications", notificationRouter);
 
 export default router;
