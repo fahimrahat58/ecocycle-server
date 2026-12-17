@@ -1,10 +1,12 @@
-﻿import type { HydratedDocument, QueryFilter, Types } from "mongoose";
+import type { HydratedDocument, QueryFilter, Types } from "mongoose";
 import {
   CollectionRequest,
   User,
+  ServiceArea,
   WasteCategory,
   type CollectionStatus,
   type ICollectionRequest,
+  type IServiceArea,
   type IWasteCategory,
   type QuantityUnit,
   type RequestPaymentStatus,
@@ -37,6 +39,13 @@ export interface CategorySummary {
   isActive: boolean;
 }
 
+export interface ServiceAreaSummary {
+  id: string;
+  name: string;
+  description?: string;
+  isActive: boolean;
+}
+
 export interface CustomerSummary {
   id: string;
   name: string;
@@ -54,6 +63,8 @@ export interface OperatorSummary {
 export interface CollectionRequestResponse {
   id: string;
   wasteCategory: CategorySummary | null;
+  // Optional for backward compatibility with legacy requests created before service-area integration.
+  serviceArea?: ServiceAreaSummary | null;
   wasteDetails: string;
   quantity: number;
   unit: QuantityUnit;
@@ -76,6 +87,7 @@ export interface AdminCollectionRequestListItem {
   id: string;
   customer: CustomerSummary | null;
   wasteCategory: CategorySummary | null;
+  serviceArea?: ServiceAreaSummary | null;
   assignedOperator: OperatorSummary | null;
   collectionStatus: CollectionStatus;
   paymentStatus: RequestPaymentStatus;
@@ -122,12 +134,21 @@ export const buildPagination = (total: number, page: number, limit: number): Pag
   return { page, limit, total, totalPages, hasNext: page < totalPages, hasPrevious: page > 1 };
 };
 
+type ServiceAreaSummarySource = Pick<IServiceArea, "name" | "description" | "isActive"> & { _id: Types.ObjectId };
+
 const serializeCategory = (category: CategorySummarySource): CategorySummary => ({
   id: String(category._id),
   name: category.name,
   slug: category.slug,
   imageUrl: category.imageUrl,
   isActive: category.isActive,
+});
+
+const serializeServiceArea = (area: ServiceAreaSummarySource): ServiceAreaSummary => ({
+  id: String(area._id),
+  name: area.name,
+  ...(area.description ? { description: area.description } : {}),
+  isActive: area.isActive,
 });
 
 export const loadCategorySummaries = async (categoryIds: Types.ObjectId[]): Promise<Map<string, CategorySummary>> => {
@@ -139,12 +160,25 @@ export const loadCategorySummaries = async (categoryIds: Types.ObjectId[]): Prom
   return new Map(categories.map((category) => [String(category._id), serializeCategory(category as CategorySummarySource)]));
 };
 
+export const loadServiceAreaSummaries = async (
+  serviceAreaIds: Array<Types.ObjectId | null | undefined>,
+): Promise<Map<string, ServiceAreaSummary>> => {
+  const uniqueIds = [...new Set(serviceAreaIds.filter(Boolean).map((id) => String(id)))];
+  if (uniqueIds.length === 0) return new Map();
+  const areas = await ServiceArea.find({ _id: { $in: uniqueIds } })
+    .select("name description isActive")
+    .lean();
+  return new Map(areas.map((area) => [String(area._id), serializeServiceArea(area as ServiceAreaSummarySource)]));
+};
+
 export const serializeCollectionRequest = (
   request: CollectionRequestDocument,
   categories: Map<string, CategorySummary>,
+  serviceAreas: Map<string, ServiceAreaSummary> = new Map(),
 ): CollectionRequestResponse => ({
   id: String(request._id),
   wasteCategory: categories.get(String(request.wasteCategory)) ?? null,
+  serviceArea: request.serviceArea ? serviceAreas.get(String(request.serviceArea)) ?? null : null,
   wasteDetails: request.wasteDetails,
   quantity: request.quantity,
   unit: request.unit,
@@ -165,11 +199,13 @@ export const serializeCollectionRequest = (
 
 type PopulatedUser = { _id: Types.ObjectId; name?: string; email?: string; role?: string; isActive?: boolean } | null;
 type PopulatedCategory = CategorySummarySource | null;
+type PopulatedServiceArea = ServiceAreaSummarySource | null;
 
-interface PopulatedAdminRequest extends Omit<ICollectionRequest, "customer" | "wasteCategory" | "assignedOperator" | "reviewedBy"> {
+interface PopulatedAdminRequest extends Omit<ICollectionRequest, "customer" | "wasteCategory" | "assignedOperator" | "reviewedBy" | "serviceArea"> {
   _id: Types.ObjectId;
   customer: PopulatedUser;
   wasteCategory: PopulatedCategory;
+  serviceArea?: PopulatedServiceArea;
   assignedOperator: PopulatedUser;
   reviewedBy?: Types.ObjectId | null;
   createdAt: Date;
@@ -197,10 +233,16 @@ const serializeAdminCategory = (category: PopulatedCategory): CategorySummary | 
   return serializeCategory(category);
 };
 
+const serializeAdminServiceArea = (area: PopulatedServiceArea): ServiceAreaSummary | null => {
+  if (!area?._id) return null;
+  return serializeServiceArea(area);
+};
+
 const serializeAdminListItem = (request: PopulatedAdminRequest): AdminCollectionRequestListItem => ({
   id: String(request._id),
   customer: serializeAdminCustomer(request.customer),
   wasteCategory: serializeAdminCategory(request.wasteCategory),
+  serviceArea: serializeAdminServiceArea(request.serviceArea ?? null),
   assignedOperator: serializeAdminOperator(request.assignedOperator),
   collectionStatus: request.collectionStatus,
   paymentStatus: request.paymentStatus ?? "UNPAID",
@@ -229,15 +271,28 @@ export const createCollectionRequest = async (
   categoryId: Types.ObjectId,
   input: CreateCollectionRequestInput,
 ): Promise<CollectionRequestResponse> => {
-  const category = await WasteCategory.findOne({ _id: categoryId, isActive: true }).select("name slug imageUrl isActive");
+  const serviceAreaId = toObjectId(input.serviceArea, "service area id");
+
+  const [category, serviceArea] = await Promise.all([
+    WasteCategory.findOne({ _id: categoryId, isActive: true }).select("name slug imageUrl isActive"),
+    ServiceArea.findById(serviceAreaId).select("name description isActive"),
+  ]);
+
   if (!category) {
     const categoryExists = await WasteCategory.exists({ _id: categoryId });
     throw new ApiError(400, categoryExists ? "Category is not available" : "Category not found");
+  }
+  if (!serviceArea) {
+    throw new ApiError(400, "Service area not found");
+  }
+  if (!serviceArea.isActive) {
+    throw new ApiError(400, "Service area is not available");
   }
 
   const request = await CollectionRequest.create({
     customer: customerId,
     wasteCategory: categoryId,
+    serviceArea: serviceAreaId,
     wasteDetails: input.wasteDetails,
     quantity: input.quantity,
     unit: input.unit,
@@ -248,7 +303,11 @@ export const createCollectionRequest = async (
     estimatedAmount: null,
   });
 
-  return serializeCollectionRequest(request, new Map([[String(category._id), serializeCategory(category as CategorySummarySource)]]));
+  return serializeCollectionRequest(
+    request,
+    new Map([[String(category._id), serializeCategory(category as CategorySummarySource)]]),
+    new Map([[String(serviceArea._id), serializeServiceArea(serviceArea as ServiceAreaSummarySource)]]),
+  );
 };
 
 export const listCollectionRequests = async (
@@ -262,9 +321,12 @@ export const listCollectionRequests = async (
     CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
-  const categories = await loadCategorySummaries(requests.map((request) => request.wasteCategory));
+  const [categories, serviceAreas] = await Promise.all([
+    loadCategorySummaries(requests.map((request) => request.wasteCategory)),
+    loadServiceAreaSummaries(requests.map((request) => request.serviceArea)),
+  ]);
   return {
-    collectionRequests: requests.map((request) => serializeCollectionRequest(request, categories)),
+    collectionRequests: requests.map((request) => serializeCollectionRequest(request, categories, serviceAreas)),
     pagination: buildPagination(total, query.page, query.limit),
   };
 };
@@ -306,6 +368,7 @@ export const listCollectionRequestsForAdmin = async (
       .select("-__v")
       .populate("customer", "name email role")
       .populate("wasteCategory", "name slug imageUrl isActive")
+      .populate("serviceArea", "name description isActive")
       .populate("assignedOperator", "name email role isActive")
       .sort({ createdAt: -1, _id: -1 })
       .skip(skip)
@@ -323,8 +386,11 @@ export const getCollectionRequestById = async (
 ): Promise<CollectionRequestResponse> => {
   const request = await CollectionRequest.findOne({ _id: id, customer: customerId });
   if (!request) throw new ApiError(404, "Collection request not found");
-  const categories = await loadCategorySummaries([request.wasteCategory]);
-  return serializeCollectionRequest(request, categories);
+  const [categories, serviceAreas] = await Promise.all([
+    loadCategorySummaries([request.wasteCategory]),
+    loadServiceAreaSummaries([request.serviceArea]),
+  ]);
+  return serializeCollectionRequest(request, categories, serviceAreas);
 };
 
 export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Promise<AdminCollectionRequestDetail> => {
@@ -332,6 +398,7 @@ export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Prom
     .select("-__v")
     .populate("customer", "name email role")
     .populate("wasteCategory", "name slug imageUrl isActive")
+    .populate("serviceArea", "name description isActive")
     .populate("assignedOperator", "name email role isActive")
     .lean<PopulatedAdminRequest | null>();
   if (!request) throw new ApiError(404, "Collection request not found");
@@ -354,8 +421,11 @@ export const cancelCollectionRequest = async (
     throw new ApiError(409, `This request cannot be cancelled while it is ${existing.collectionStatus}`);
   }
 
-  const categories = await loadCategorySummaries([request.wasteCategory]);
-  return serializeCollectionRequest(request, categories);
+  const [categories, serviceAreas] = await Promise.all([
+    loadCategorySummaries([request.wasteCategory]),
+    loadServiceAreaSummaries([request.serviceArea]),
+  ]);
+  return serializeCollectionRequest(request, categories, serviceAreas);
 };
 
 const loadPopulatedAdminRequest = async (id: Types.ObjectId): Promise<AdminCollectionRequestDetail> => {

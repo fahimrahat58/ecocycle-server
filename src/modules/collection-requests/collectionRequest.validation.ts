@@ -33,6 +33,10 @@ const categoryId = z
   .string()
   .regex(OBJECT_ID_PATTERN, "Category id must be a valid MongoDB ObjectId");
 
+const serviceAreaId = z
+  .string()
+  .regex(OBJECT_ID_PATTERN, "Service area id must be a valid MongoDB ObjectId");
+
 const pickupDate = z
   .coerce.date()
   .refine(
@@ -66,6 +70,7 @@ const search = z.string().trim().min(1).max(100);
 export const createCollectionRequestSchema = z
   .object({
     wasteCategory: categoryId,
+    serviceArea: serviceAreaId,
     wasteDetails: z.string().trim().min(5).max(2000),
     quantity: z
       .number()
