@@ -1,4 +1,4 @@
-import { Router } from "express";
+﻿import { Router } from "express";
 import { authenticate } from "../../middlewares/auth.middleware.js";
 import { authorize } from "../../middlewares/role.middleware.js";
 import * as collectionRequestController from "./collectionRequest.controller.js";
@@ -24,4 +24,16 @@ customerCollectionRequestRouter.get(
   collectionRequestController.getCollectionRequestById,
 );
 
-export { customerCollectionRequestRouter };
+const adminCollectionRequestReadRouter = Router();
+
+adminCollectionRequestReadRouter.use(authenticate, authorize("ADMIN"));
+adminCollectionRequestReadRouter.get(
+  "/",
+  collectionRequestController.listCollectionRequestsForAdmin,
+);
+adminCollectionRequestReadRouter.get(
+  "/:id",
+  collectionRequestController.getCollectionRequestByIdForAdmin,
+);
+
+export { adminCollectionRequestReadRouter, customerCollectionRequestRouter };

@@ -1,7 +1,20 @@
-import { z } from "zod";
+﻿import { z } from "zod";
 import { collectionRequestIdParamSchema } from "../collection-requests/collectionRequest.validation.js";
+import { PAYMENT_STATUSES } from "../../models/index.js";
 
 const MAX_FINAL_AMOUNT = 1_000_000;
+const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
+
+const positiveInteger = (max: number) =>
+  z.preprocess(
+    (value) => {
+      if (typeof value !== "string" || !/^\d+$/.test(value)) {
+        return value;
+      }
+      return Number(value);
+    },
+    z.number().int().min(1).max(max),
+  );
 
 export const setFinalAmountSchema = z
   .object({
@@ -36,4 +49,35 @@ export const startPaymentSchema = z.preprocess(
 export const collectionRequestPaymentIdParamSchema =
   collectionRequestIdParamSchema;
 
+export const listAdminPaymentsQuerySchema = z
+  .object({
+    page: positiveInteger(100000).default(1),
+    limit: positiveInteger(100).default(10),
+    search: z.string().trim().min(1).max(100).optional(),
+    paymentStatus: z.preprocess(
+      (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
+      z.enum([...PAYMENT_STATUSES]).optional(),
+    ),
+    currency: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z]{3}$/, "Currency must be a 3-letter ISO code")
+      .optional(),
+    createdFrom: z.coerce.date().optional(),
+    createdTo: z.coerce.date().optional(),
+  })
+  .strict()
+  .refine(
+    (value) => !(value.createdFrom && value.createdTo) || value.createdFrom <= value.createdTo,
+    { message: "createdFrom must be before or equal to createdTo", path: ["createdFrom"] },
+  );
+
+export const paymentIdParamSchema = z
+  .object({
+    id: z.string().regex(OBJECT_ID_PATTERN, "Payment id must be a valid MongoDB ObjectId"),
+  })
+  .strict();
+
 export type SetFinalAmountInput = z.infer<typeof setFinalAmountSchema>;
+export type ListAdminPaymentsQuery = z.infer<typeof listAdminPaymentsQuerySchema>;

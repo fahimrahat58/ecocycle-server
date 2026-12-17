@@ -1,7 +1,8 @@
-import { z } from "zod";
+﻿import { z } from "zod";
 import {
   COLLECTION_STATUSES,
   QUANTITY_UNITS,
+  REQUEST_PAYMENT_STATUSES,
 } from "../../models/index.js";
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
@@ -52,6 +53,16 @@ const collectionStatus = z.preprocess(
   z.enum([...COLLECTION_STATUSES]),
 );
 
+const paymentStatus = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
+  z.enum([...REQUEST_PAYMENT_STATUSES]),
+);
+
+const objectIdFilter = (label: string) =>
+  z.string().regex(OBJECT_ID_PATTERN, `${label} must be a valid MongoDB ObjectId`);
+
+const search = z.string().trim().min(1).max(100);
+
 export const createCollectionRequestSchema = z
   .object({
     wasteCategory: categoryId,
@@ -77,6 +88,18 @@ export const listCollectionRequestsQuerySchema = z
   })
   .strict();
 
+export const adminListCollectionRequestsQuerySchema = z
+  .object({
+    page,
+    limit,
+    search: search.optional(),
+    collectionStatus: collectionStatus.optional(),
+    paymentStatus: paymentStatus.optional(),
+    category: objectIdFilter("Category id").optional(),
+    assignedOperator: objectIdFilter("Operator id").optional(),
+  })
+  .strict();
+
 export const collectionRequestIdParamSchema = z
   .object({
     id: collectionRequestId,
@@ -93,4 +116,7 @@ export type CreateCollectionRequestInput = z.infer<
 >;
 export type ListCollectionRequestsQuery = z.infer<
   typeof listCollectionRequestsQuerySchema
+>;
+export type AdminListCollectionRequestsQuery = z.infer<
+  typeof adminListCollectionRequestsQuerySchema
 >;

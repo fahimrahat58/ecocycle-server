@@ -1,10 +1,11 @@
-import type { Request } from "express";
+﻿import type { Request } from "express";
 import type { Types } from "mongoose";
 import { ApiError } from "../../utils/api-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
 import { toObjectId, validate } from "../../utils/validation.js";
 import * as collectionRequestService from "./collectionRequest.service.js";
 import {
+  adminListCollectionRequestsQuerySchema,
   cancelCollectionRequestSchema,
   collectionRequestIdParamSchema,
   createCollectionRequestSchema,
@@ -86,6 +87,31 @@ export const cancelCollectionRequest = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     message: "Collection request cancelled successfully",
+    data: request,
+  });
+});
+
+export const listCollectionRequestsForAdmin = asyncHandler(async (req, res) => {
+  const query = validate(adminListCollectionRequestsQuerySchema, req.query);
+  const result = await collectionRequestService.listCollectionRequestsForAdmin(query);
+
+  res.json({
+    success: true,
+    message: "Collection requests retrieved successfully",
+    data: {
+      collectionRequests: result.collectionRequests,
+      pagination: result.pagination,
+    },
+  });
+});
+
+export const getCollectionRequestByIdForAdmin = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  const request = await collectionRequestService.getCollectionRequestByIdForAdmin(id);
+
+  res.json({
+    success: true,
+    message: "Collection request retrieved successfully",
     data: request,
   });
 });

@@ -1,4 +1,4 @@
-import express, { Router } from "express";
+﻿import express, { Router } from "express";
 import { authenticate } from "../../middlewares/auth.middleware.js";
 import { authorize } from "../../middlewares/role.middleware.js";
 import * as paymentController from "./payment.controller.js";
@@ -10,6 +10,11 @@ adminPaymentRouter.patch(
   "/:id/final-amount",
   paymentController.setFinalAmount,
 );
+
+const adminPaymentsReadRouter = Router();
+adminPaymentsReadRouter.use(authenticate, authorize("ADMIN"));
+adminPaymentsReadRouter.get("/", paymentController.listPaymentsForAdmin);
+adminPaymentsReadRouter.get("/:id", paymentController.getPaymentByIdForAdmin);
 
 const customerPaymentRouter = Router();
 
@@ -27,6 +32,7 @@ stripeWebhookRouter.post(
 
 export {
   adminPaymentRouter,
+  adminPaymentsReadRouter,
   customerPaymentRouter,
   stripeWebhookRouter,
 };

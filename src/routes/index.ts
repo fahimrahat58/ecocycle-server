@@ -1,11 +1,14 @@
-import { Router } from "express";
+﻿import { Router } from "express";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { authorize } from "../middlewares/role.middleware.js";
 import {
   adminCategoryRouter,
   publicCategoryRouter,
 } from "../modules/categories/category.routes.js";
-import { customerCollectionRequestRouter } from "../modules/collection-requests/collectionRequest.routes.js";
+import {
+  adminCollectionRequestReadRouter,
+  customerCollectionRequestRouter,
+} from "../modules/collection-requests/collectionRequest.routes.js";
 import {
   adminCollectionRequestRouter,
   adminOperatorRouter,
@@ -13,8 +16,10 @@ import {
 } from "../modules/operator-workflow/operatorWorkflow.routes.js";
 import {
   adminPaymentRouter,
+  adminPaymentsReadRouter,
   customerPaymentRouter,
 } from "../modules/payments/payment.routes.js";
+import { adminDashboardRouter } from "../modules/admin/admin.routes.js";
 
 const router = Router();
 
@@ -55,8 +60,11 @@ router.use("/admin/categories", adminCategoryRouter);
 router.use("/categories", publicCategoryRouter);
 router.use("/customer/collection-requests", customerCollectionRequestRouter);
 router.use("/admin/operators", adminOperatorRouter);
+router.use("/admin/collection-requests", adminCollectionRequestReadRouter);
 router.use("/admin/collection-requests", adminCollectionRequestRouter);
 router.use("/admin/collection-requests", adminPaymentRouter);
+router.use("/admin/payments", adminPaymentsReadRouter);
+router.use("/admin/dashboard", adminDashboardRouter);
 router.use("/customer/collection-requests", customerPaymentRouter);
 router.use("/operator/collection-requests", operatorCollectionRequestRouter);
 

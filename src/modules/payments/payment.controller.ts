@@ -1,11 +1,14 @@
-import type { Request } from "express";
+﻿import type { Request } from "express";
 import type { Types } from "mongoose";
 import { ApiError } from "../../utils/api-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
 import { toObjectId, validate } from "../../utils/validation.js";
 import * as paymentService from "./payment.service.js";
+import * as paymentAdminService from "./payment.admin.service.js";
 import {
   collectionRequestPaymentIdParamSchema,
+  listAdminPaymentsQuerySchema,
+  paymentIdParamSchema,
   setFinalAmountSchema,
   startPaymentSchema,
 } from "./payment.validation.js";
@@ -68,4 +71,29 @@ export const handleStripeWebhook = asyncHandler(async (req, res) => {
   const result = await paymentService.handleStripeEvent(event);
 
   res.json(result);
+});
+
+export const listPaymentsForAdmin = asyncHandler(async (req, res) => {
+  const query = validate(listAdminPaymentsQuerySchema, req.query);
+  const result = await paymentAdminService.listPaymentsForAdmin(query);
+
+  res.json({
+    success: true,
+    message: "Payments retrieved successfully",
+    data: {
+      payments: result.payments,
+      pagination: result.pagination,
+    },
+  });
+});
+
+export const getPaymentByIdForAdmin = asyncHandler(async (req, res) => {
+  const { id } = validate(paymentIdParamSchema, req.params);
+  const payment = await paymentAdminService.getPaymentByIdForAdmin(toObjectId(id, "payment id"));
+
+  res.json({
+    success: true,
+    message: "Payment retrieved successfully",
+    data: payment,
+  });
 });
