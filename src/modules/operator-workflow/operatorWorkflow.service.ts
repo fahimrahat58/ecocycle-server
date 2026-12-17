@@ -1,4 +1,4 @@
-﻿import mongoose, { Types, type QueryFilter } from "mongoose";
+import mongoose, { Types, type QueryFilter } from "mongoose";
 import { hashPassword } from "better-auth/crypto";
 import {
   CollectionRequest,
@@ -19,7 +19,7 @@ import {
   type CollectionRequestResponse,
   type PaginationMetadata,
 } from "../collection-requests/collectionRequest.service.js";
-import { emitNotificationSafely } from "../notifications/notification.service.js";
+import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
 import {
   OPERATOR_UPDATABLE_STATUSES,
   type AssignOperatorInput,
@@ -603,6 +603,25 @@ export const updateAssignmentStatus = async (
   if (!updated) {
     await ensureOwnedAssignmentForError(operatorId, requestId);
     throw new ApiError(409, "Status update failed");
+  }
+
+  // Only on successful transition to COLLECTED (atomic update above prevents duplicate sends on repeats).
+  if (targetStatus === "COLLECTED") {
+    await emitNotificationSafely({
+      userId: updated.customer as Types.ObjectId,
+      title: "Waste collected",
+      message: `Waste for collection request ${String(updated._id)} has been collected.`,
+      type: "WASTE_COLLECTED",
+      relatedRequestId: updated._id as Types.ObjectId,
+      dedupeKey: `collection-request:${String(updated._id)}:collected:customer:${String(updated.customer)}`,
+    });
+    await emitNotificationToAdminsSafely({
+      title: "Waste collected",
+      message: `Collection request ${String(updated._id)} was marked as collected by the assigned operator.`,
+      type: "WASTE_COLLECTED",
+      relatedRequestId: updated._id as Types.ObjectId,
+      dedupeKeyBase: `collection-request:${String(updated._id)}:collected`,
+    });
   }
 
   const relations = await loadAssignmentRelations([updated]);

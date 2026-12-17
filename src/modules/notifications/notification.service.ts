@@ -1,5 +1,5 @@
-﻿import type { Types } from "mongoose";
-import { Notification, type NotificationType } from "../../models/index.js";
+import type { Types } from "mongoose";
+import { Notification, User, type NotificationType } from "../../models/index.js";
 import { isDuplicateKeyError } from "../../utils/mongo-error.js";
 
 export interface EmitNotificationInput {
@@ -27,5 +27,24 @@ export const emitNotificationSafely = async (input: EmitNotificationInput): Prom
     // Retries may hit the dedupe unique index; treat as benign.
     if (isDuplicateKeyError(error)) return;
     console.warn("Notification emission failed:", error instanceof Error ? error.message : "unknown error");
+  }
+};
+
+export const emitNotificationToAdminsSafely = async (
+  input: Omit<EmitNotificationInput, "userId" | "dedupeKey"> & { dedupeKeyBase: string },
+): Promise<void> => {
+  try {
+    const admins = await User.find({ role: "ADMIN" }).select("_id").lean();
+    await Promise.all(
+      admins.map((admin) =>
+        emitNotificationSafely({
+          ...input,
+          userId: admin._id as Types.ObjectId,
+          dedupeKey: `${input.dedupeKeyBase}:admin:${String(admin._id)}`,
+        }),
+      ),
+    );
+  } catch (error) {
+    console.warn("Admin notification emission failed:", error instanceof Error ? error.message : "unknown error");
   }
 };

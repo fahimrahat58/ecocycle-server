@@ -1,4 +1,4 @@
-﻿import mongoose, { type Model, type Types } from "mongoose";
+import mongoose, { type Model, type Types } from "mongoose";
 
 const { Schema, model } = mongoose;
 
@@ -7,6 +7,9 @@ export const NOTIFICATION_TYPES = [
   "REQUEST_REJECTED",
   "OPERATOR_ASSIGNED",
   "OPERATOR_REASSIGNED",
+  "REQUEST_CREATED",
+  "WASTE_COLLECTED",
+  "PAYMENT_COMPLETED",
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

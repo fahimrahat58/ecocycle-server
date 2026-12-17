@@ -13,7 +13,7 @@ import {
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
 import { escapeRegex, toObjectId } from "../../utils/validation.js";
-import { emitNotificationSafely } from "../notifications/notification.service.js";
+import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
 import { ensureActiveOperatorExistsForAssignment } from "../operator-workflow/operatorAssignment.guard.js";
 import type {
   AdminListCollectionRequestsQuery,
@@ -301,6 +301,15 @@ export const createCollectionRequest = async (
     preferredPickupTime: input.preferredPickupTime,
     ...(input.additionalNotes === undefined ? {} : { additionalNotes: input.additionalNotes }),
     estimatedAmount: null,
+  });
+
+  // Best-effort: notify admins after successful save (never before, never blocking).
+  await emitNotificationToAdminsSafely({
+    title: "New collection request",
+    message: `A new collection request (${String(request._id)}) was submitted and is pending review.`,
+    type: "REQUEST_CREATED",
+    relatedRequestId: request._id as Types.ObjectId,
+    dedupeKeyBase: `collection-request:${String(request._id)}:created`,
   });
 
   return serializeCollectionRequest(

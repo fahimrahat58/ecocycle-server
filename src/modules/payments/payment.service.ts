@@ -13,6 +13,7 @@ import {
   WasteCategory,
   type IPayment,
 } from "../../models/index.js";
+import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
 import { ApiError } from "../../utils/api-error.js";
 import { isDuplicateKeyError } from "../../utils/mongo-error.js";
 import {
@@ -440,6 +441,26 @@ const markPaymentSucceeded = async (
     { $set: { paymentStatus: "PAID" } },
     { returnDocument: "after", runValidators: true },
   );
+
+  // Best-effort notifications after verified webhook-driven payment success.
+  // Dedupe keys make webhook retries/replays safe.
+  const requestId = String(payment.collectionRequest);
+  const paymentId = String(payment._id);
+  await emitNotificationSafely({
+    userId: payment.customer as Types.ObjectId,
+    title: "Payment completed",
+    message: `Payment for collection request ${requestId} was completed successfully.`,
+    type: "PAYMENT_COMPLETED",
+    relatedRequestId: payment.collectionRequest as Types.ObjectId,
+    dedupeKey: `payment:${paymentId}:succeeded:customer:${String(payment.customer)}`,
+  });
+  await emitNotificationToAdminsSafely({
+    title: "Payment completed",
+    message: `A customer payment for collection request ${requestId} was completed successfully.`,
+    type: "PAYMENT_COMPLETED",
+    relatedRequestId: payment.collectionRequest as Types.ObjectId,
+    dedupeKeyBase: `payment:${paymentId}:succeeded`,
+  });
 };
 
 const markPaymentNotPaid = async (
