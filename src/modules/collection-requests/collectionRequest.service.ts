@@ -6,6 +6,7 @@ import {
   type ICollectionRequest,
   type IWasteCategory,
   type QuantityUnit,
+  type RequestPaymentStatus,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
 import type {
@@ -44,6 +45,7 @@ export interface CollectionRequestResponse {
   preferredPickupTime: string;
   additionalNotes?: string;
   collectionStatus: CollectionStatus;
+  paymentStatus: RequestPaymentStatus;
   estimatedAmount: number | null;
   finalAmount: number | null;
   createdAt: Date;
@@ -126,6 +128,7 @@ export const serializeCollectionRequest = (
   preferredPickupTime: request.preferredPickupTime,
   additionalNotes: request.additionalNotes,
   collectionStatus: request.collectionStatus,
+  paymentStatus: request.paymentStatus ?? "UNPAID",
   estimatedAmount: request.estimatedAmount ?? null,
   finalAmount: request.finalAmount ?? null,
   createdAt: request.createdAt,
