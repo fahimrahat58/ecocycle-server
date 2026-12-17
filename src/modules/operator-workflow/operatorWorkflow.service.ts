@@ -145,9 +145,18 @@ const loadCustomerSummaries = async (
   return new Map(customers.map((customer) => [String(customer._id), serializeCustomer(customer as CustomerSummarySource)]));
 };
 
+const collectCategoryIds = (request: CollectionRequestDocument | any): Types.ObjectId[] => {
+  const ids: Types.ObjectId[] = [];
+  if (request.wasteCategory) ids.push(request.wasteCategory as Types.ObjectId);
+  if (Array.isArray(request.items)) {
+    for (const item of request.items) if (item?.wasteCategory) ids.push(item.wasteCategory as Types.ObjectId);
+  }
+  return ids;
+};
+
 const loadAssignmentRelations = async (requests: CollectionRequestDocument[]) => {
   const [categories, customers, operators] = await Promise.all([
-    loadCategorySummaries(requests.map((request) => request.wasteCategory)),
+    loadCategorySummaries(requests.flatMap((request) => collectCategoryIds(request))),
     loadCustomerSummaries(requests.map((request) => request.customer)),
     loadOperatorSummaries(
       requests.flatMap((request) => (request.assignedOperator ? [request.assignedOperator] : [])),

@@ -30,9 +30,53 @@ export const REQUEST_PAYMENT_STATUSES = [
 
 export type RequestPaymentStatus = (typeof REQUEST_PAYMENT_STATUSES)[number];
 
+export const PROCESSING_STATUSES = ["NOT_PROCESSED", "PROCESSED"] as const;
+export type ProcessingStatus = (typeof PROCESSING_STATUSES)[number];
+
+export interface ICollectionRequestItem {
+  wasteCategory: Types.ObjectId;
+  // Customer-requested quantity (legacy-compatible).
+  quantity: number;
+  unit: QuantityUnit;
+  // Actual collected quantity recorded by operator/admin workflow.
+  actualCollectedWeight?: number | null;
+  // Processing / recycling record.
+  recyclableQuantity?: number | null;
+  nonRecyclableQuantity?: number | null;
+  processingStatus: ProcessingStatus;
+  processedAt?: Date | null;
+  processedBy?: Types.ObjectId | null;
+  processingNotes?: string | null;
+  recyclingCenterName?: string | null;
+  collectedAt?: Date | null;
+  collectionNotes?: string | null;
+}
+
+export interface IFeeLineItem {
+  wasteCategory: Types.ObjectId;
+  categoryName: string;
+  unit: QuantityUnit;
+  actualCollectedWeight: number;
+  pricePerUnit: number;
+  lineTotal: number;
+}
+
+export interface IFeeCalculationSnapshot {
+  calculatedAt: Date;
+  calculatedBy?: Types.ObjectId | null;
+  currency: string;
+  totalAmount: number;
+  lineItems: IFeeLineItem[];
+  basis: "ACTUAL_COLLECTED_WEIGHT" | "MANUAL";
+}
+
 export interface ICollectionRequest {
   customer: Types.ObjectId;
+  // Legacy primary category (kept for backward compatibility). For multi-category requests
+  // this mirrors the first item.
   wasteCategory: Types.ObjectId;
+  // Additive multi-category support. Legacy requests may have no items.
+  items?: ICollectionRequestItem[];
   // Optional for backward compatibility with requests created before Phase 7.4.
   serviceArea?: Types.ObjectId | null;
   wasteDetails: string;
@@ -46,6 +90,8 @@ export interface ICollectionRequest {
   collectionStatus: CollectionStatus;
   estimatedAmount?: number | null;
   finalAmount?: number | null;
+  // Backend-calculated fee snapshot (source of truth for finalAmount when present).
+  feeCalculation?: IFeeCalculationSnapshot | null;
   paymentStatus: RequestPaymentStatus;
   // Admin review metadata (additive; absent on legacy requests).
   rejectionReason?: string | null;
@@ -54,6 +100,49 @@ export interface ICollectionRequest {
   createdAt: Date;
   updatedAt: Date;
 }
+
+const collectionRequestItemSchema = new Schema<ICollectionRequestItem>(
+  {
+    wasteCategory: { type: Schema.Types.ObjectId, ref: "WasteCategory", required: true },
+    quantity: { type: Number, required: true, min: [0.01, "Quantity must be greater than 0"] },
+    unit: { type: String, required: true, enum: { values: [...QUANTITY_UNITS], message: "{VALUE} is not a supported quantity unit" } },
+    actualCollectedWeight: { type: Number, default: null, min: [0, "Actual collected weight cannot be negative"] },
+    recyclableQuantity: { type: Number, default: null, min: [0, "Recyclable quantity cannot be negative"] },
+    nonRecyclableQuantity: { type: Number, default: null, min: [0, "Non-recyclable quantity cannot be negative"] },
+    processingStatus: { type: String, required: true, enum: { values: [...PROCESSING_STATUSES], message: "{VALUE} is not a valid processing status" }, default: "NOT_PROCESSED" },
+    processedAt: { type: Date, default: null },
+    processedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    processingNotes: { type: String, trim: true, maxlength: [1000, "Processing notes cannot exceed 1000 characters"], default: null },
+    recyclingCenterName: { type: String, trim: true, maxlength: [200, "Recycling center name cannot exceed 200 characters"], default: null },
+    collectedAt: { type: Date, default: null },
+    collectionNotes: { type: String, trim: true, maxlength: [1000, "Collection notes cannot exceed 1000 characters"], default: null },
+  },
+  { _id: false },
+);
+
+const feeLineItemSchema = new Schema<IFeeLineItem>(
+  {
+    wasteCategory: { type: Schema.Types.ObjectId, ref: "WasteCategory", required: true },
+    categoryName: { type: String, required: true, trim: true },
+    unit: { type: String, required: true, enum: { values: [...QUANTITY_UNITS] } },
+    actualCollectedWeight: { type: Number, required: true, min: 0 },
+    pricePerUnit: { type: Number, required: true, min: 0 },
+    lineTotal: { type: Number, required: true, min: 0 },
+  },
+  { _id: false },
+);
+
+const feeCalculationSchema = new Schema<IFeeCalculationSnapshot>(
+  {
+    calculatedAt: { type: Date, required: true },
+    calculatedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    currency: { type: String, required: true, trim: true, uppercase: true },
+    totalAmount: { type: Number, required: true, min: 0 },
+    lineItems: { type: [feeLineItemSchema], default: [] },
+    basis: { type: String, required: true, enum: ["ACTUAL_COLLECTED_WEIGHT", "MANUAL"], default: "ACTUAL_COLLECTED_WEIGHT" },
+  },
+  { _id: false },
+);
 
 const collectionRequestSchema = new Schema<ICollectionRequest>(
   {
@@ -66,6 +155,11 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       type: Schema.Types.ObjectId,
       ref: "WasteCategory",
       required: [true, "Waste category is required"],
+    },
+    // Additive multi-category support. Absent/empty on legacy requests.
+    items: {
+      type: [collectionRequestItemSchema],
+      default: undefined,
     },
     serviceArea: {
       type: Schema.Types.ObjectId,
@@ -140,6 +234,10 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
     finalAmount: {
       type: Number,
       min: [0, "Final amount cannot be negative"],
+      default: null,
+    },
+    feeCalculation: {
+      type: feeCalculationSchema,
       default: null,
     },
     // Tracks the payment phase without changing the existing collection

@@ -10,6 +10,7 @@ export const NOTIFICATION_TYPES = [
   "REQUEST_CREATED",
   "WASTE_COLLECTED",
   "PAYMENT_COMPLETED",
+  "RECYCLING_COMPLETED",
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

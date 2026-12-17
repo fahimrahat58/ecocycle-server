@@ -19,5 +19,9 @@ adminCollectionRequestReadRouter.get("/", collectionRequestController.listCollec
 adminCollectionRequestReadRouter.get("/:id", collectionRequestController.getCollectionRequestByIdForAdmin);
 adminCollectionRequestReadRouter.post("/:id/approve", collectionRequestController.approveCollectionRequest);
 adminCollectionRequestReadRouter.post("/:id/reject", collectionRequestController.rejectCollectionRequest);
+adminCollectionRequestReadRouter.post("/:id/collected-weights", collectionRequestController.recordCollectedWeights);
+adminCollectionRequestReadRouter.post("/:id/process-items", collectionRequestController.processCollectionItems);
+adminCollectionRequestReadRouter.post("/:id/calculate-fee", collectionRequestController.calculateCollectionFee);
+adminCollectionRequestReadRouter.post("/:id/complete", collectionRequestController.completeCollectionRequest);
 
 export { adminCollectionRequestReadRouter, customerCollectionRequestRouter };

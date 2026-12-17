@@ -7,10 +7,13 @@ import * as collectionRequestService from "./collectionRequest.service.js";
 import {
   adminListCollectionRequestsQuerySchema,
   approveCollectionRequestSchema,
+  calculateFeeSchema,
   cancelCollectionRequestSchema,
   collectionRequestIdParamSchema,
   createCollectionRequestSchema,
   listCollectionRequestsQuerySchema,
+  processItemsSchema,
+  recordCollectionSchema,
   rejectCollectionRequestSchema,
 } from "./collectionRequest.validation.js";
 
@@ -34,8 +37,8 @@ const parseCollectionRequestId = (params: unknown) => {
 export const createCollectionRequest = asyncHandler(async (req, res) => {
   const body = validate(createCollectionRequestSchema, req.body);
   const customerId = getCustomerId(req);
-  const categoryId = toObjectId(body.wasteCategory, "category id");
-  const request = await collectionRequestService.createCollectionRequest(customerId, categoryId, body);
+  const primaryCategoryId = toObjectId(body.wasteCategory ?? body.items?.[0]?.wasteCategory ?? "", "category id");
+  const request = await collectionRequestService.createCollectionRequest(customerId, primaryCategoryId, body);
   res.status(201).json({ success: true, message: "Collection request created successfully", data: request });
 });
 
@@ -95,4 +98,36 @@ export const rejectCollectionRequest = asyncHandler(async (req, res) => {
   const adminId = getAdminId(req);
   const request = await collectionRequestService.rejectCollectionRequest(id, adminId, body);
   res.json({ success: true, message: "Collection request rejected successfully", data: request });
+});
+
+export const recordCollectedWeights = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  const body = validate(recordCollectionSchema, req.body);
+  const actorId = req.user?.id ? toObjectId(req.user.id, "user id") : getAdminId(req);
+  const role = (req.user?.role === "OPERATOR" ? "OPERATOR" : "ADMIN") as "ADMIN" | "OPERATOR";
+  const request = await collectionRequestService.recordCollectedWeights(id, actorId, role, body);
+  res.json({ success: true, message: "Collected weights recorded successfully", data: request });
+});
+
+export const processCollectionItems = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  const body = validate(processItemsSchema, req.body);
+  const adminId = getAdminId(req);
+  const request = await collectionRequestService.processCollectionItems(id, adminId, body);
+  res.json({ success: true, message: "Collection items processed successfully", data: request });
+});
+
+export const calculateCollectionFee = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  validate(calculateFeeSchema, req.body);
+  const adminId = getAdminId(req);
+  const request = await collectionRequestService.calculateRequestFee(id, adminId);
+  res.json({ success: true, message: "Collection fee calculated successfully", data: request });
+});
+
+export const completeCollectionRequest = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  const adminId = getAdminId(req);
+  const request = await collectionRequestService.completeCollectionRequest(id, adminId);
+  res.json({ success: true, message: "Collection request completed successfully", data: request });
 });

@@ -44,6 +44,13 @@ const imageUrl = z
   .max(500)
   .regex(/^https?:\/\/\S+$/i, "Image URL must be a valid http(s) URL");
 
+const pricePerUnit = z
+  .number()
+  .finite("Price per unit must be a finite number")
+  .min(0, "Price per unit cannot be negative")
+  .max(1_000_000, "Price per unit is too large")
+  .nullable();
+
 export const createCategorySchema = z
   .object({
     name,
@@ -51,6 +58,7 @@ export const createCategorySchema = z
     description,
     acceptedWaste,
     imageUrl,
+    pricePerUnit: pricePerUnit.optional(),
     isActive: z.boolean().optional(),
   })
   .strict();
@@ -62,6 +70,7 @@ export const updateCategorySchema = z
     description: description.optional(),
     acceptedWaste: acceptedWaste.optional(),
     imageUrl: imageUrl.optional(),
+    pricePerUnit: pricePerUnit.optional(),
     isActive: z.boolean().optional(),
   })
   .strict()

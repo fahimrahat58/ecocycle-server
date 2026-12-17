@@ -8,6 +8,8 @@ export interface IWasteCategory {
   description: string;
   acceptedWaste: string[];
   imageUrl: string;
+  // Optional for backward compatibility with categories created before pricing.
+  pricePerUnit?: number | null;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -55,6 +57,12 @@ const wasteCategorySchema = new Schema<IWasteCategory>(
         validator: (value: string) => /^https?:\/\/\S+$/i.test(value),
         message: "Image URL must be a valid http(s) URL",
       },
+    },
+    // Additive pricing. Null/missing means price not configured yet.
+    pricePerUnit: {
+      type: Number,
+      default: null,
+      min: [0, "Price per unit cannot be negative"],
     },
     isActive: {
       type: Boolean,

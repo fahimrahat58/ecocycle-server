@@ -26,6 +26,10 @@ operatorCollectionRequestRouter.get("/", operatorWorkflowController.listMyAssign
 operatorCollectionRequestRouter.get("/:id", operatorWorkflowController.getMyAssignment);
 operatorCollectionRequestRouter.patch("/:id/status", operatorWorkflowController.updateAssignmentStatus);
 operatorCollectionRequestRouter.post("/:id/complete", operatorWorkflowController.completeAssignment);
+// Operator records actual collected weights (no pricing/payment control).
+operatorCollectionRequestRouter.post("/:id/collected-weights", (req, res, next) =>
+  import("../collection-requests/collectionRequest.controller.js").then((m) => m.recordCollectedWeights(req, res, next)).catch(next)
+);
 
 export {
   adminCollectionRequestRouter,

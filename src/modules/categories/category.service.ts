@@ -23,6 +23,7 @@ export interface CategoryResponse {
   description: string;
   acceptedWaste: string[];
   imageUrl: string;
+  pricePerUnit: number | null;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -55,6 +56,7 @@ const serializeCategory = (category: CategoryDocument): CategoryResponse => ({
   description: category.description,
   acceptedWaste: category.acceptedWaste,
   imageUrl: category.imageUrl,
+  pricePerUnit: typeof category.pricePerUnit === "number" && Number.isFinite(category.pricePerUnit) ? category.pricePerUnit : null,
   isActive: category.isActive,
   createdAt: category.createdAt,
   updatedAt: category.updatedAt,
@@ -134,6 +136,7 @@ export const createCategory = async (
       description: input.description,
       acceptedWaste: input.acceptedWaste,
       imageUrl: input.imageUrl,
+      ...(input.pricePerUnit !== undefined ? { pricePerUnit: input.pricePerUnit } : {}),
       isActive: input.isActive ?? true,
     });
 
@@ -223,6 +226,7 @@ export const updateCategory = async (
     update.acceptedWaste = input.acceptedWaste;
   }
   if (input.imageUrl !== undefined) update.imageUrl = input.imageUrl;
+  if (input.pricePerUnit !== undefined) update.pricePerUnit = input.pricePerUnit;
   if (input.isActive !== undefined) update.isActive = input.isActive;
 
   if (Object.keys(update).length === 0) {

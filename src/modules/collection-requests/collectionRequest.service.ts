@@ -1,6 +1,7 @@
-import type { HydratedDocument, QueryFilter, Types } from "mongoose";
+import { Types, type HydratedDocument, type QueryFilter } from "mongoose";
 import {
   CollectionRequest,
+  Payment,
   User,
   ServiceArea,
   WasteCategory,
@@ -36,6 +37,7 @@ export interface CategorySummary {
   name: string;
   slug: string;
   imageUrl: string;
+  pricePerUnit: number | null;
   isActive: boolean;
 }
 
@@ -60,9 +62,44 @@ export interface OperatorSummary {
   isActive?: boolean;
 }
 
+export interface RequestItemResponse {
+  wasteCategory: CategorySummary | null;
+  quantity: number;
+  unit: QuantityUnit;
+  actualCollectedWeight: number | null;
+  recyclableQuantity: number | null;
+  nonRecyclableQuantity: number | null;
+  processingStatus: "NOT_PROCESSED" | "PROCESSED";
+  processedAt: Date | null;
+  processedBy: string | null;
+  processingNotes: string | null;
+  recyclingCenterName: string | null;
+  collectedAt: Date | null;
+  collectionNotes: string | null;
+}
+
+export interface FeeLineItemResponse {
+  wasteCategoryId: string;
+  categoryName: string;
+  unit: QuantityUnit;
+  actualCollectedWeight: number;
+  pricePerUnit: number;
+  lineTotal: number;
+}
+
+export interface FeeCalculationResponse {
+  calculatedAt: Date;
+  calculatedBy: string | null;
+  currency: string;
+  totalAmount: number;
+  basis: "ACTUAL_COLLECTED_WEIGHT" | "MANUAL";
+  lineItems: FeeLineItemResponse[];
+}
+
 export interface CollectionRequestResponse {
   id: string;
   wasteCategory: CategorySummary | null;
+  items: RequestItemResponse[];
   // Optional for backward compatibility with legacy requests created before service-area integration.
   serviceArea?: ServiceAreaSummary | null;
   wasteDetails: string;
@@ -76,6 +113,7 @@ export interface CollectionRequestResponse {
   paymentStatus: RequestPaymentStatus;
   estimatedAmount: number | null;
   finalAmount: number | null;
+  feeCalculation: FeeCalculationResponse | null;
   rejectionReason?: string | null;
   reviewedAt?: Date | null;
   reviewedBy?: string | null;
@@ -108,6 +146,8 @@ export interface AdminCollectionRequestListItem {
 export interface AdminCollectionRequestDetail extends AdminCollectionRequestListItem {
   wasteDetails: string;
   additionalNotes?: string;
+  items: RequestItemResponse[];
+  feeCalculation: FeeCalculationResponse | null;
 }
 
 export interface PaginationMetadata {
@@ -141,6 +181,7 @@ const serializeCategory = (category: CategorySummarySource): CategorySummary => 
   name: category.name,
   slug: category.slug,
   imageUrl: category.imageUrl,
+  pricePerUnit: typeof (category as any).pricePerUnit === "number" && Number.isFinite((category as any).pricePerUnit) ? (category as any).pricePerUnit : null,
   isActive: category.isActive,
 });
 
@@ -155,7 +196,7 @@ export const loadCategorySummaries = async (categoryIds: Types.ObjectId[]): Prom
   const uniqueIds = [...new Set(categoryIds.map((id) => id.toString()))];
   if (uniqueIds.length === 0) return new Map();
   const categories = await WasteCategory.find({ _id: { $in: uniqueIds } })
-    .select("name slug imageUrl isActive")
+    .select("name slug imageUrl isActive pricePerUnit")
     .lean();
   return new Map(categories.map((category) => [String(category._id), serializeCategory(category as CategorySummarySource)]));
 };
@@ -171,6 +212,53 @@ export const loadServiceAreaSummaries = async (
   return new Map(areas.map((area) => [String(area._id), serializeServiceArea(area as ServiceAreaSummarySource)]));
 };
 
+export const serializeRequestItems = (
+  request: CollectionRequestDocument,
+  categories: Map<string, CategorySummary>,
+): RequestItemResponse[] => {
+  const rawItems = Array.isArray((request as any).items) && (request as any).items.length > 0
+    ? ((request as any).items as any[])
+    : [{ wasteCategory: request.wasteCategory, quantity: request.quantity, unit: request.unit, processingStatus: "NOT_PROCESSED" }];
+
+  return rawItems.map((item) => ({
+    wasteCategory: categories.get(String(item.wasteCategory)) ?? null,
+    quantity: Number(item.quantity),
+    unit: item.unit,
+    actualCollectedWeight: typeof item.actualCollectedWeight === "number" ? item.actualCollectedWeight : item.actualCollectedWeight === 0 ? 0 : null,
+    recyclableQuantity: typeof item.recyclableQuantity === "number" ? item.recyclableQuantity : item.recyclableQuantity === 0 ? 0 : null,
+    nonRecyclableQuantity: typeof item.nonRecyclableQuantity === "number" ? item.nonRecyclableQuantity : item.nonRecyclableQuantity === 0 ? 0 : null,
+    processingStatus: item.processingStatus === "PROCESSED" ? "PROCESSED" : "NOT_PROCESSED",
+    processedAt: item.processedAt ? new Date(item.processedAt) : null,
+    processedBy: item.processedBy ? String(item.processedBy) : null,
+    processingNotes: item.processingNotes ?? null,
+    recyclingCenterName: item.recyclingCenterName ?? null,
+    collectedAt: item.collectedAt ? new Date(item.collectedAt) : null,
+    collectionNotes: item.collectionNotes ?? null,
+  }));
+};
+
+const serializeFeeCalculation = (request: CollectionRequestDocument): FeeCalculationResponse | null => {
+  const fee = (request as any).feeCalculation;
+  if (!fee || typeof fee !== "object") return null;
+  return {
+    calculatedAt: fee.calculatedAt ? new Date(fee.calculatedAt) : new Date(0),
+    calculatedBy: fee.calculatedBy ? String(fee.calculatedBy) : null,
+    currency: typeof fee.currency === "string" ? fee.currency : "USD",
+    totalAmount: typeof fee.totalAmount === "number" ? fee.totalAmount : 0,
+    basis: fee.basis === "MANUAL" ? "MANUAL" : "ACTUAL_COLLECTED_WEIGHT",
+    lineItems: Array.isArray(fee.lineItems)
+      ? fee.lineItems.map((li: any) => ({
+          wasteCategoryId: String(li.wasteCategory),
+          categoryName: String(li.categoryName ?? ""),
+          unit: li.unit,
+          actualCollectedWeight: Number(li.actualCollectedWeight ?? 0),
+          pricePerUnit: Number(li.pricePerUnit ?? 0),
+          lineTotal: Number(li.lineTotal ?? 0),
+        }))
+      : [],
+  };
+};
+
 export const serializeCollectionRequest = (
   request: CollectionRequestDocument,
   categories: Map<string, CategorySummary>,
@@ -178,6 +266,7 @@ export const serializeCollectionRequest = (
 ): CollectionRequestResponse => ({
   id: String(request._id),
   wasteCategory: categories.get(String(request.wasteCategory)) ?? null,
+  items: serializeRequestItems(request, categories),
   serviceArea: request.serviceArea ? serviceAreas.get(String(request.serviceArea)) ?? null : null,
   wasteDetails: request.wasteDetails,
   quantity: request.quantity,
@@ -190,6 +279,7 @@ export const serializeCollectionRequest = (
   paymentStatus: request.paymentStatus ?? "UNPAID",
   estimatedAmount: request.estimatedAmount ?? null,
   finalAmount: request.finalAmount ?? null,
+  feeCalculation: serializeFeeCalculation(request),
   rejectionReason: request.rejectionReason ?? null,
   reviewedAt: request.reviewedAt ?? null,
   reviewedBy: request.reviewedBy ? String(request.reviewedBy) : null,
@@ -264,7 +354,21 @@ const serializeAdminDetail = (request: PopulatedAdminRequest): AdminCollectionRe
   ...serializeAdminListItem(request),
   wasteDetails: request.wasteDetails,
   additionalNotes: request.additionalNotes,
+  items: serializeRequestItems(request as unknown as CollectionRequestDocument, new Map()),
+  feeCalculation: serializeFeeCalculation(request as unknown as CollectionRequestDocument),
 });
+
+const normalizeRequestedItems = (input: CreateCollectionRequestInput) => {
+  const items = (input.items && input.items.length > 0)
+    ? input.items
+    : [{ wasteCategory: input.wasteCategory!, quantity: input.quantity!, unit: input.unit! }];
+  return items.map((item) => ({
+    wasteCategory: toObjectId(item.wasteCategory, "category id"),
+    quantity: item.quantity,
+    unit: item.unit,
+    processingStatus: "NOT_PROCESSED" as const,
+  }));
+};
 
 export const createCollectionRequest = async (
   customerId: Types.ObjectId,
@@ -272,30 +376,35 @@ export const createCollectionRequest = async (
   input: CreateCollectionRequestInput,
 ): Promise<CollectionRequestResponse> => {
   const serviceAreaId = toObjectId(input.serviceArea, "service area id");
+  const items = normalizeRequestedItems(input);
+  const primaryCategoryId = items[0]?.wasteCategory ?? categoryId;
+  const uniqueCategoryIds = [...new Set(items.map((i) => String(i.wasteCategory)))].map((id) => new Types.ObjectId(id));
 
-  const [category, serviceArea] = await Promise.all([
-    WasteCategory.findOne({ _id: categoryId, isActive: true }).select("name slug imageUrl isActive"),
+  const [categories, serviceArea] = await Promise.all([
+    WasteCategory.find({ _id: { $in: uniqueCategoryIds } }).select("name slug imageUrl isActive pricePerUnit"),
     ServiceArea.findById(serviceAreaId).select("name description isActive"),
   ]);
 
-  if (!category) {
-    const categoryExists = await WasteCategory.exists({ _id: categoryId });
-    throw new ApiError(400, categoryExists ? "Category is not available" : "Category not found");
+  const byId = new Map(categories.map((c) => [String((c as any)._id), c]));
+  for (const id of uniqueCategoryIds) {
+    const cat = byId.get(String(id));
+    if (!cat) throw new ApiError(400, "Category not found");
+    if (!cat.isActive) throw new ApiError(400, `Category '${cat.name}' is not available`);
   }
-  if (!serviceArea) {
-    throw new ApiError(400, "Service area not found");
-  }
-  if (!serviceArea.isActive) {
-    throw new ApiError(400, "Service area is not available");
-  }
+  if (!serviceArea) throw new ApiError(400, "Service area not found");
+  if (!serviceArea.isActive) throw new ApiError(400, "Service area is not available");
+
+  const legacyQuantity = items.length === 1 ? items[0].quantity : items.reduce((sum, it) => sum + it.quantity, 0);
+  const legacyUnit = items[0].unit;
 
   const request = await CollectionRequest.create({
     customer: customerId,
-    wasteCategory: categoryId,
+    wasteCategory: primaryCategoryId,
+    items,
     serviceArea: serviceAreaId,
     wasteDetails: input.wasteDetails,
-    quantity: input.quantity,
-    unit: input.unit,
+    quantity: legacyQuantity,
+    unit: legacyUnit,
     pickupAddress: input.pickupAddress,
     preferredPickupDate: input.preferredPickupDate,
     preferredPickupTime: input.preferredPickupTime,
@@ -303,7 +412,6 @@ export const createCollectionRequest = async (
     estimatedAmount: null,
   });
 
-  // Best-effort: notify admins after successful save (never before, never blocking).
   await emitNotificationToAdminsSafely({
     title: "New collection request",
     message: `A new collection request (${String(request._id)}) was submitted and is pending review.`,
@@ -312,10 +420,11 @@ export const createCollectionRequest = async (
     dedupeKeyBase: `collection-request:${String(request._id)}:created`,
   });
 
+  const categorySummaries = new Map(categories.map((category) => [String((category as any)._id), serializeCategory(category as CategorySummarySource)]));
   return serializeCollectionRequest(
     request,
-    new Map([[String(category._id), serializeCategory(category as CategorySummarySource)]]),
-    new Map([[String(serviceArea._id), serializeServiceArea(serviceArea as ServiceAreaSummarySource)]]),
+    categorySummaries,
+    new Map([[String((serviceArea as any)._id), serializeServiceArea(serviceArea as ServiceAreaSummarySource)]]),
   );
 };
 
@@ -331,7 +440,7 @@ export const listCollectionRequests = async (
     CollectionRequest.countDocuments(filter),
   ]);
   const [categories, serviceAreas] = await Promise.all([
-    loadCategorySummaries(requests.map((request) => request.wasteCategory)),
+    loadCategorySummaries(requests.flatMap((request) => collectCategoryIds(request))),
     loadServiceAreaSummaries(requests.map((request) => request.serviceArea)),
   ]);
   return {
@@ -389,6 +498,17 @@ export const listCollectionRequestsForAdmin = async (
   return { collectionRequests: requests.map(serializeAdminListItem), pagination: buildPagination(total, query.page, query.limit) };
 };
 
+const collectCategoryIds = (request: CollectionRequestDocument | any): Types.ObjectId[] => {
+  const ids: Types.ObjectId[] = [];
+  if (request.wasteCategory) ids.push(request.wasteCategory as Types.ObjectId);
+  if (Array.isArray(request.items)) {
+    for (const item of request.items) {
+      if (item?.wasteCategory) ids.push(item.wasteCategory as Types.ObjectId);
+    }
+  }
+  return ids;
+};
+
 export const getCollectionRequestById = async (
   customerId: Types.ObjectId,
   id: Types.ObjectId,
@@ -396,10 +516,146 @@ export const getCollectionRequestById = async (
   const request = await CollectionRequest.findOne({ _id: id, customer: customerId });
   if (!request) throw new ApiError(404, "Collection request not found");
   const [categories, serviceAreas] = await Promise.all([
-    loadCategorySummaries([request.wasteCategory]),
+    loadCategorySummaries(collectCategoryIds(request)),
     loadServiceAreaSummaries([request.serviceArea]),
   ]);
   return serializeCollectionRequest(request, categories, serviceAreas);
+};
+
+const ensureRequestItems = (request: any) => {
+  const items = Array.isArray(request.items) && request.items.length > 0
+    ? request.items
+    : [{ wasteCategory: request.wasteCategory, quantity: request.quantity, unit: request.unit, processingStatus: "NOT_PROCESSED" }];
+  request.items = items;
+  return items as any[];
+};
+
+const assertCategoryInRequest = (request: any, categoryId: string) => {
+  const items = ensureRequestItems(request);
+  const found = items.find((it) => String(it.wasteCategory) === String(categoryId));
+  if (!found) throw new ApiError(400, `Category ${categoryId} is not part of this request`);
+  return found;
+};
+
+export const recordCollectedWeights = async (
+  requestId: Types.ObjectId,
+  actorId: Types.ObjectId,
+  actorRole: "ADMIN" | "OPERATOR",
+  input: { items: Array<{ wasteCategory: string; actualCollectedWeight: number; collectionNotes?: string }> },
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (actorRole === "OPERATOR") {
+    if (!request.assignedOperator || String(request.assignedOperator) !== String(actorId)) throw new ApiError(404, "Assignment not found");
+  }
+  if (!["IN_PROGRESS", "COLLECTED"].includes(request.collectionStatus)) {
+    throw new ApiError(409, `Collected weights can only be recorded for in-progress/collected requests (current: ${request.collectionStatus})`);
+  }
+  const now = new Date();
+  for (const itemInput of input.items) {
+    const item = assertCategoryInRequest(request, itemInput.wasteCategory);
+    item.actualCollectedWeight = itemInput.actualCollectedWeight;
+    item.collectedAt = item.collectedAt ?? now;
+    if (itemInput.collectionNotes !== undefined) item.collectionNotes = itemInput.collectionNotes.trim() || null;
+  }
+  request.markModified("items");
+  await request.save();
+  return getCollectionRequestByIdForAdmin(requestId);
+};
+
+export const processCollectionItems = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+  input: { items: Array<{ wasteCategory: string; recyclableQuantity: number; nonRecyclableQuantity: number; processingNotes?: string; recyclingCenterName?: string }> },
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (request.collectionStatus !== "COLLECTED") throw new ApiError(409, `Items can only be processed after collection (current status: ${request.collectionStatus})`);
+  const now = new Date();
+  const items = ensureRequestItems(request);
+  for (const itemInput of input.items) {
+    const item = assertCategoryInRequest(request, itemInput.wasteCategory);
+    const actual = typeof item.actualCollectedWeight === "number" ? item.actualCollectedWeight : null;
+    if (actual === null) throw new ApiError(409, "Actual collected weight must be recorded before processing this category");
+    const total = itemInput.recyclableQuantity + itemInput.nonRecyclableQuantity;
+    if (total - actual > 0.0001) throw new ApiError(400, "Recyclable + non-recyclable quantity cannot exceed actual collected weight for a category");
+    item.recyclableQuantity = itemInput.recyclableQuantity;
+    item.nonRecyclableQuantity = itemInput.nonRecyclableQuantity;
+    item.processingStatus = "PROCESSED";
+    item.processedAt = now;
+    item.processedBy = adminId as any;
+    if (itemInput.processingNotes !== undefined) item.processingNotes = itemInput.processingNotes.trim() || null;
+    if (itemInput.recyclingCenterName !== undefined) item.recyclingCenterName = itemInput.recyclingCenterName.trim() || null;
+  }
+  const allProcessed = items.length > 0 && items.every((it: any) => it.processingStatus === "PROCESSED");
+  request.markModified("items");
+  await request.save();
+  if (allProcessed) {
+    await emitNotificationSafely({
+      userId: request.customer as any,
+      title: "Recycling completed",
+      message: `Recycling/processing for collection request ${String(request._id)} has been completed.`,
+      type: "RECYCLING_COMPLETED" as any,
+      relatedRequestId: request._id as any,
+      dedupeKey: `collection-request:${String(request._id)}:recycling-completed:customer:${String(request.customer)}`,
+    });
+  }
+  return getCollectionRequestByIdForAdmin(requestId);
+};
+
+export const calculateRequestFee = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (request.collectionStatus !== "COLLECTED" && request.collectionStatus !== "COMPLETED") {
+    throw new ApiError(409, `Fee can only be calculated after collection (current status: ${request.collectionStatus})`);
+  }
+  if (request.paymentStatus === "PAID" || request.paymentStatus === "PENDING") {
+    throw new ApiError(409, "Fee cannot be recalculated after payment has started or completed");
+  }
+  const paidPayment = await Payment.exists({ collectionRequest: requestId, paymentStatus: "SUCCEEDED" });
+  if (paidPayment) throw new ApiError(409, "Fee cannot be recalculated after payment has completed");
+  const items = ensureRequestItems(request);
+  const categoryIds = [...new Set(items.map((it: any) => String(it.wasteCategory)))].map((id) => new Types.ObjectId(id));
+  const categories = await WasteCategory.find({ _id: { $in: categoryIds } }).select("name pricePerUnit isActive").lean();
+  const byId = new Map(categories.map((c: any) => [String(c._id), c]));
+  const lineItems: any[] = [];
+  for (const item of items) {
+    const cat = byId.get(String((item as any).wasteCategory));
+    if (!cat) throw new ApiError(400, "A waste category used by this request no longer exists");
+    const price = typeof (cat as any).pricePerUnit === "number" ? (cat as any).pricePerUnit : null;
+    if (price === null) throw new ApiError(409, `Category '${(cat as any).name}' has no configured price per unit`);
+    const actual = typeof (item as any).actualCollectedWeight === "number" ? (item as any).actualCollectedWeight : null;
+    if (actual === null) throw new ApiError(409, "Actual collected weight must be recorded for all categories before calculating fee");
+    const lineTotal = Math.round(actual * price * 100) / 100;
+    lineItems.push({ wasteCategory: (item as any).wasteCategory, categoryName: (cat as any).name, unit: (item as any).unit, actualCollectedWeight: actual, pricePerUnit: price, lineTotal });
+  }
+  const totalAmount = Math.round(lineItems.reduce((s, li) => s + li.lineTotal, 0) * 100) / 100;
+  (request as any).feeCalculation = { calculatedAt: new Date(), calculatedBy: adminId as any, currency: "USD", totalAmount, lineItems, basis: "ACTUAL_COLLECTED_WEIGHT" };
+  (request as any).finalAmount = totalAmount;
+  request.markModified("feeCalculation");
+  await request.save();
+  return getCollectionRequestByIdForAdmin(requestId);
+};
+
+export const completeCollectionRequest = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (request.collectionStatus === "COMPLETED") return getCollectionRequestByIdForAdmin(requestId);
+  if (request.collectionStatus !== "COLLECTED") throw new ApiError(409, `Only collected requests can be completed (current status: ${request.collectionStatus})`);
+  const items = ensureRequestItems(request);
+  const allProcessed = items.length > 0 && items.every((it: any) => it.processingStatus === "PROCESSED");
+  if (!allProcessed) throw new ApiError(409, "All request categories must be processed before completion");
+  request.collectionStatus = "COMPLETED" as any;
+  (request as any).reviewedAt = (request as any).reviewedAt ?? new Date();
+  (request as any).reviewedBy = (request as any).reviewedBy ?? (adminId as any);
+  await request.save();
+  return getCollectionRequestByIdForAdmin(requestId);
 };
 
 export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Promise<AdminCollectionRequestDetail> => {
