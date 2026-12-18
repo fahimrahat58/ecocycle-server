@@ -350,11 +350,14 @@ const serializeAdminListItem = (request: PopulatedAdminRequest): AdminCollection
   updatedAt: request.updatedAt,
 });
 
-const serializeAdminDetail = (request: PopulatedAdminRequest): AdminCollectionRequestDetail => ({
+const serializeAdminDetail = (
+  request: PopulatedAdminRequest,
+  categories: Map<string, CategorySummary>,
+): AdminCollectionRequestDetail => ({
   ...serializeAdminListItem(request),
   wasteDetails: request.wasteDetails,
   additionalNotes: request.additionalNotes,
-  items: serializeRequestItems(request as unknown as CollectionRequestDocument, new Map()),
+  items: serializeRequestItems(request as unknown as CollectionRequestDocument, categories),
   feeCalculation: serializeFeeCalculation(request as unknown as CollectionRequestDocument),
 });
 
@@ -667,7 +670,13 @@ export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Prom
     .populate("assignedOperator", "name email role isActive")
     .lean<PopulatedAdminRequest | null>();
   if (!request) throw new ApiError(404, "Collection request not found");
-  return serializeAdminDetail(request);
+  const categories = await loadCategorySummaries(collectCategoryIds(request as any));
+  // also ensure primary category present in map when populated object was used
+  const primary = request.wasteCategory as any;
+  if (primary?._id && !categories.has(String(primary._id))) {
+    categories.set(String(primary._id), serializeCategory(primary));
+  }
+  return serializeAdminDetail(request, categories);
 };
 
 export const cancelCollectionRequest = async (
