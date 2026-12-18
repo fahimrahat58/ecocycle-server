@@ -501,12 +501,22 @@ export const listCollectionRequestsForAdmin = async (
   return { collectionRequests: requests.map(serializeAdminListItem), pagination: buildPagination(total, query.page, query.limit) };
 };
 
+const toId = (value: any): Types.ObjectId | null => {
+  if (!value) return null;
+  if (value instanceof Types.ObjectId) return value;
+  if (typeof value === "string" && Types.ObjectId.isValid(value)) return new Types.ObjectId(value);
+  if (typeof value === "object" && value._id) return toId(value._id);
+  return null;
+};
+
 const collectCategoryIds = (request: CollectionRequestDocument | any): Types.ObjectId[] => {
   const ids: Types.ObjectId[] = [];
-  if (request.wasteCategory) ids.push(request.wasteCategory as Types.ObjectId);
+  const primary = toId(request.wasteCategory);
+  if (primary) ids.push(primary);
   if (Array.isArray(request.items)) {
     for (const item of request.items) {
-      if (item?.wasteCategory) ids.push(item.wasteCategory as Types.ObjectId);
+      const id = toId(item?.wasteCategory);
+      if (id) ids.push(id);
     }
   }
   return ids;
@@ -557,6 +567,9 @@ export const recordCollectedWeights = async (
   const now = new Date();
   for (const itemInput of input.items) {
     const item = assertCategoryInRequest(request, itemInput.wasteCategory);
+    if (item.processingStatus === "PROCESSED") {
+      throw new ApiError(409, "Cannot change collected weight for a category that has already been processed");
+    }
     item.actualCollectedWeight = itemInput.actualCollectedWeight;
     item.collectedAt = item.collectedAt ?? now;
     if (itemInput.collectionNotes !== undefined) item.collectionNotes = itemInput.collectionNotes.trim() || null;
@@ -578,10 +591,15 @@ export const processCollectionItems = async (
   const items = ensureRequestItems(request);
   for (const itemInput of input.items) {
     const item = assertCategoryInRequest(request, itemInput.wasteCategory);
+    if (item.processingStatus === "PROCESSED") {
+      throw new ApiError(409, "This category has already been processed");
+    }
     const actual = typeof item.actualCollectedWeight === "number" ? item.actualCollectedWeight : null;
     if (actual === null) throw new ApiError(409, "Actual collected weight must be recorded before processing this category");
     const total = itemInput.recyclableQuantity + itemInput.nonRecyclableQuantity;
-    if (total - actual > 0.0001) throw new ApiError(400, "Recyclable + non-recyclable quantity cannot exceed actual collected weight for a category");
+    if (Math.abs(total - actual) > 0.0001) {
+      throw new ApiError(400, "Recyclable + non-recyclable quantity must equal actual collected weight for a category");
+    }
     item.recyclableQuantity = itemInput.recyclableQuantity;
     item.nonRecyclableQuantity = itemInput.nonRecyclableQuantity;
     item.processingStatus = "PROCESSED";
@@ -658,6 +676,17 @@ export const completeCollectionRequest = async (
   (request as any).reviewedAt = (request as any).reviewedAt ?? new Date();
   (request as any).reviewedBy = (request as any).reviewedBy ?? (adminId as any);
   await request.save();
+
+  // Defensive emit (also emitted when all items processed). Dedupe prevents duplicates.
+  await emitNotificationSafely({
+    userId: request.customer as any,
+    title: "Recycling completed",
+    message: `Recycling/processing for collection request ${String(request._id)} has been completed.`,
+    type: "RECYCLING_COMPLETED" as any,
+    relatedRequestId: request._id as any,
+    dedupeKey: `collection-request:${String(request._id)}:recycling-completed:customer:${String(request.customer)}`,
+  });
+
   return getCollectionRequestByIdForAdmin(requestId);
 };
 
@@ -665,7 +694,7 @@ export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Prom
   const request = await CollectionRequest.findById(id)
     .select("-__v")
     .populate("customer", "name email role")
-    .populate("wasteCategory", "name slug imageUrl isActive")
+    .populate("wasteCategory", "name slug imageUrl isActive pricePerUnit")
     .populate("serviceArea", "name description isActive")
     .populate("assignedOperator", "name email role isActive")
     .lean<PopulatedAdminRequest | null>();
@@ -676,6 +705,7 @@ export const getCollectionRequestByIdForAdmin = async (id: Types.ObjectId): Prom
   if (primary?._id && !categories.has(String(primary._id))) {
     categories.set(String(primary._id), serializeCategory(primary));
   }
+  // ensure item categories present when they were populated-like? (items store ids only) - map covers.
   return serializeAdminDetail(request, categories);
 };
 

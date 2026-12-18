@@ -25,6 +25,18 @@ import {
   adminServiceAreaRouter,
   publicServiceAreaRouter,
 } from "../modules/service-areas/serviceArea.routes.js";
+import { aiRouter } from "../modules/ai/ai.routes.js";
+import {
+  adminAnalyticsRouter,
+  customerAnalyticsRouter,
+  operatorAnalyticsRouter,
+} from "../modules/analytics/analytics.routes.js";
+import {
+  customerPaymentsRouter,
+  customerProfileRouter,
+  recyclingResultsRouter,
+} from "../modules/customer-profile/customerProfile.routes.js";
+import { uploadsRouter } from "../modules/uploads/uploads.routes.js";
 
 const router = Router();
 
@@ -75,5 +87,13 @@ router.use("/admin/dashboard", adminDashboardRouter);
 router.use("/customer/collection-requests", customerPaymentRouter);
 router.use("/operator/collection-requests", operatorCollectionRequestRouter);
 router.use("/notifications", notificationRouter);
+router.use("/ai", aiRouter);
+router.use("/admin/analytics", adminAnalyticsRouter);
+router.use("/customer/analytics", customerAnalyticsRouter);
+router.use("/operator/analytics", operatorAnalyticsRouter);
+router.use("/customer/profile", customerProfileRouter);
+router.use("/customer/payments", customerPaymentsRouter);
+router.use("/customer/recycling-results", recyclingResultsRouter);
+router.use("/uploads", uploadsRouter);
 
 export default router;
