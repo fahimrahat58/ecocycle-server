@@ -325,7 +325,7 @@ export const createCheckoutSession = async (
         _id: requestId,
         paymentStatus: { $nin: ["PENDING", "PAID"] },
       },
-      { $set: { paymentStatus: "PENDING" } },
+      { $set: { paymentStatus: "PENDING", ...(request.collectionStatus === "COLLECTED" ? { collectionStatus: "AWAITING_PAYMENT" } : {}) } },
       { returnDocument: "after", runValidators: true },
     );
 
@@ -352,7 +352,7 @@ export const createCheckoutSession = async (
     ).catch(() => undefined);
     await CollectionRequest.updateOne(
       { _id: requestId, paymentStatus: "PENDING" },
-      { $set: { paymentStatus: "UNPAID" } },
+      { $set: { paymentStatus: "UNPAID", collectionStatus: "AWAITING_PAYMENT" } },
     ).catch(() => undefined);
 
     throw error;
@@ -438,7 +438,7 @@ const markPaymentSucceeded = async (
 
   await CollectionRequest.findOneAndUpdate(
     { _id: payment.collectionRequest, paymentStatus: { $ne: "PAID" } },
-    { $set: { paymentStatus: "PAID" } },
+    { $set: { paymentStatus: "PAID", collectionStatus: "PAID" } },
     { returnDocument: "after", runValidators: true },
   );
 
@@ -478,7 +478,7 @@ const markPaymentNotPaid = async (
   );
   await CollectionRequest.findOneAndUpdate(
     { _id: payment.collectionRequest, paymentStatus: { $ne: "PAID" } },
-    { $set: { paymentStatus: requestPaymentStatus } },
+    { $set: { paymentStatus: requestPaymentStatus, ...(requestPaymentStatus === "FAILED" || requestPaymentStatus === "CANCELLED" ? { collectionStatus: "AWAITING_PAYMENT" } : {}) } },
     { returnDocument: "after", runValidators: true },
   );
 };

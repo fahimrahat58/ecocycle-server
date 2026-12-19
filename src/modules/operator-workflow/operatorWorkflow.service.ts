@@ -55,8 +55,9 @@ const OPERATOR_TRANSITIONS: Record<
   OperatorUpdatableStatus,
   readonly CollectionStatus[]
 > = {
-  IN_PROGRESS: ["ASSIGNED"],
-  COLLECTED: ["IN_PROGRESS"],
+  SCHEDULED: ["ASSIGNED", "APPROVED"],
+  IN_PROGRESS: ["ASSIGNED", "SCHEDULED"],
+  COLLECTED: ["SCHEDULED", "IN_PROGRESS"],
 };
 
 export interface OperatorSummary {
@@ -580,6 +581,47 @@ export const listMyAssignments = async (
   };
 };
 
+export const scheduleAssignment = async (
+  operatorId: Types.ObjectId,
+  requestId: Types.ObjectId,
+  input: { confirmedPickupDate: Date; confirmedPickupTime: string; notes?: string },
+): Promise<OperatorAssignmentResponse> => {
+  await ensureActiveOperatorAccess(operatorId);
+  const now = new Date();
+  const updated = await CollectionRequest.findOneAndUpdate(
+    {
+      _id: requestId,
+      assignedOperator: operatorId,
+      collectionStatus: { $in: ["ASSIGNED", "APPROVED", "SCHEDULED"] },
+    },
+    {
+      $set: {
+        collectionStatus: "SCHEDULED",
+        confirmedPickupDate: input.confirmedPickupDate,
+        confirmedPickupTime: input.confirmedPickupTime,
+        scheduledAt: now,
+        scheduledBy: operatorId,
+        ...(input.notes !== undefined ? { additionalNotes: input.notes.trim() || undefined } : {}),
+      },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (!updated) {
+    await ensureOwnedAssignmentForError(operatorId, requestId);
+    throw new ApiError(409, "Pickup could not be scheduled for this request");
+  }
+  await emitNotificationSafely({
+    userId: updated.customer as Types.ObjectId,
+    title: "Pickup scheduled",
+    message: `Pickup for collection request ${String(updated._id)} has been scheduled for ${input.confirmedPickupDate.toISOString().slice(0,10)} ${input.confirmedPickupTime}.`,
+    type: "PICKUP_SCHEDULED" as any,
+    relatedRequestId: updated._id as Types.ObjectId,
+    dedupeKey: `collection-request:${String(updated._id)}:scheduled:${input.confirmedPickupDate.toISOString().slice(0,10)}:${input.confirmedPickupTime}:customer:${String(updated.customer)}`,
+  });
+  const relations = await loadAssignmentRelations([updated]);
+  return serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
+};
+
 export const getMyAssignment = async (
   operatorId: Types.ObjectId,
   requestId: Types.ObjectId,
@@ -599,13 +641,20 @@ export const updateAssignmentStatus = async (
   await ensureActiveOperatorAccess(operatorId);
   const targetStatus = input.collectionStatus;
   const allowedFrom = OPERATOR_TRANSITIONS[targetStatus];
+  const now = new Date();
+  const set: Record<string, unknown> = { collectionStatus: targetStatus };
+  if (targetStatus === "SCHEDULED") {
+    // Require explicit confirmed schedule details via /schedule endpoint.
+    throw new ApiError(400, "Use the schedule endpoint to confirm pickup date and time slot");
+  }
+
   const updated = await CollectionRequest.findOneAndUpdate(
     {
       _id: requestId,
       assignedOperator: operatorId,
       collectionStatus: { $in: [...allowedFrom] },
     },
-    { $set: { collectionStatus: targetStatus } },
+    { $set: set },
     { returnDocument: "after", runValidators: true },
   );
 
@@ -613,6 +662,7 @@ export const updateAssignmentStatus = async (
     await ensureOwnedAssignmentForError(operatorId, requestId);
     throw new ApiError(409, "Status update failed");
   }
+
 
   // Only on successful transition to COLLECTED (atomic update above prevents duplicate sends on repeats).
   if (targetStatus === "COLLECTED") {

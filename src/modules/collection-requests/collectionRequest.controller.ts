@@ -112,8 +112,9 @@ export const recordCollectedWeights = asyncHandler(async (req, res) => {
 export const processCollectionItems = asyncHandler(async (req, res) => {
   const id = parseCollectionRequestId(req.params);
   const body = validate(processItemsSchema, req.body);
-  const adminId = getAdminId(req);
-  const request = await collectionRequestService.processCollectionItems(id, adminId, body);
+  const actorId = req.user?.id ? toObjectId(req.user.id, "user id") : getAdminId(req);
+  const role = (req.user?.role === "OPERATOR" ? "OPERATOR" : "ADMIN") as "ADMIN" | "OPERATOR";
+  const request = await collectionRequestService.processCollectionItems(id, actorId, body, role);
   res.json({ success: true, message: "Collection items processed successfully", data: request });
 });
 

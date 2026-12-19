@@ -117,6 +117,12 @@ export interface CollectionRequestResponse {
   rejectionReason?: string | null;
   reviewedAt?: Date | null;
   reviewedBy?: string | null;
+  confirmedPickupDate?: Date | null;
+  confirmedPickupTime?: string | null;
+  scheduledAt?: Date | null;
+  scheduledBy?: string | null;
+  actualWasteRecordedAt?: Date | null;
+  collectionProofImageUrl?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -139,6 +145,12 @@ export interface AdminCollectionRequestListItem {
   rejectionReason?: string | null;
   reviewedAt?: Date | null;
   reviewedBy?: string | null;
+  confirmedPickupDate?: Date | null;
+  confirmedPickupTime?: string | null;
+  scheduledAt?: Date | null;
+  scheduledBy?: string | null;
+  actualWasteRecordedAt?: Date | null;
+  collectionProofImageUrl?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -283,6 +295,12 @@ export const serializeCollectionRequest = (
   rejectionReason: request.rejectionReason ?? null,
   reviewedAt: request.reviewedAt ?? null,
   reviewedBy: request.reviewedBy ? String(request.reviewedBy) : null,
+  confirmedPickupDate: (request as any).confirmedPickupDate ?? null,
+  confirmedPickupTime: (request as any).confirmedPickupTime ?? null,
+  scheduledAt: (request as any).scheduledAt ?? null,
+  scheduledBy: (request as any).scheduledBy ? String((request as any).scheduledBy) : null,
+  actualWasteRecordedAt: (request as any).actualWasteRecordedAt ?? null,
+  collectionProofImageUrl: (request as any).collectionProofImageUrl ?? null,
   createdAt: request.createdAt,
   updatedAt: request.updatedAt,
 });
@@ -346,6 +364,12 @@ const serializeAdminListItem = (request: PopulatedAdminRequest): AdminCollection
   rejectionReason: request.rejectionReason ?? null,
   reviewedAt: request.reviewedAt ?? null,
   reviewedBy: request.reviewedBy ? String(request.reviewedBy) : null,
+  confirmedPickupDate: (request as any).confirmedPickupDate ?? null,
+  confirmedPickupTime: (request as any).confirmedPickupTime ?? null,
+  scheduledAt: (request as any).scheduledAt ?? null,
+  scheduledBy: (request as any).scheduledBy ? String((request as any).scheduledBy) : null,
+  actualWasteRecordedAt: (request as any).actualWasteRecordedAt ?? null,
+  collectionProofImageUrl: (request as any).collectionProofImageUrl ?? null,
   createdAt: request.createdAt,
   updatedAt: request.updatedAt,
 });
@@ -554,15 +578,15 @@ export const recordCollectedWeights = async (
   requestId: Types.ObjectId,
   actorId: Types.ObjectId,
   actorRole: "ADMIN" | "OPERATOR",
-  input: { items: Array<{ wasteCategory: string; actualCollectedWeight: number; collectionNotes?: string }> },
+  input: { items: Array<{ wasteCategory: string; actualCollectedWeight: number; collectionNotes?: string }>; actualWasteRecordedAt?: Date; collectionProofImageUrl?: string | null; markCollected?: boolean },
 ): Promise<AdminCollectionRequestDetail> => {
   const request = await CollectionRequest.findById(requestId);
   if (!request) throw new ApiError(404, "Collection request not found");
   if (actorRole === "OPERATOR") {
     if (!request.assignedOperator || String(request.assignedOperator) !== String(actorId)) throw new ApiError(404, "Assignment not found");
   }
-  if (!["IN_PROGRESS", "COLLECTED"].includes(request.collectionStatus)) {
-    throw new ApiError(409, `Collected weights can only be recorded for in-progress/collected requests (current: ${request.collectionStatus})`);
+  if (!["SCHEDULED", "IN_PROGRESS", "COLLECTED"].includes(request.collectionStatus)) {
+    throw new ApiError(409, `Collected weights can only be recorded for scheduled/in-progress/collected requests (current: ${request.collectionStatus})`);
   }
   const now = new Date();
   for (const itemInput of input.items) {
@@ -571,22 +595,56 @@ export const recordCollectedWeights = async (
       throw new ApiError(409, "Cannot change collected weight for a category that has already been processed");
     }
     item.actualCollectedWeight = itemInput.actualCollectedWeight;
-    item.collectedAt = item.collectedAt ?? now;
+    item.collectedAt = item.collectedAt ?? (input.actualWasteRecordedAt ?? now);
     if (itemInput.collectionNotes !== undefined) item.collectionNotes = itemInput.collectionNotes.trim() || null;
+  }
+  if (input.actualWasteRecordedAt !== undefined) (request as any).actualWasteRecordedAt = input.actualWasteRecordedAt;
+  if (input.collectionProofImageUrl !== undefined) (request as any).collectionProofImageUrl = input.collectionProofImageUrl;
+  if (request.collectionStatus !== "COLLECTED" && input.markCollected !== false) {
+    request.collectionStatus = "COLLECTED" as any;
   }
   request.markModified("items");
   await request.save();
+
+  if (request.collectionStatus === "COLLECTED") {
+    await emitNotificationSafely({
+      userId: request.customer as any,
+      title: "Waste collected",
+      message: `Waste for collection request ${String(request._id)} has been collected.`,
+      type: "WASTE_COLLECTED",
+      relatedRequestId: request._id as any,
+      dedupeKey: `collection-request:${String(request._id)}:collected:customer:${String(request.customer)}`,
+    });
+    await emitNotificationToAdminsSafely({
+      title: "Waste collected",
+      message: `Collection request ${String(request._id)} was marked as collected.`,
+      type: "WASTE_COLLECTED",
+      relatedRequestId: request._id as any,
+      dedupeKeyBase: `collection-request:${String(request._id)}:collected`,
+    });
+  }
   return getCollectionRequestByIdForAdmin(requestId);
 };
 
 export const processCollectionItems = async (
   requestId: Types.ObjectId,
-  adminId: Types.ObjectId,
+  actorId: Types.ObjectId,
   input: { items: Array<{ wasteCategory: string; recyclableQuantity: number; nonRecyclableQuantity: number; processingNotes?: string; recyclingCenterName?: string }> },
+  actorRole: "ADMIN" | "OPERATOR" = "ADMIN",
 ): Promise<AdminCollectionRequestDetail> => {
   const request = await CollectionRequest.findById(requestId);
   if (!request) throw new ApiError(404, "Collection request not found");
-  if (request.collectionStatus !== "COLLECTED") throw new ApiError(409, `Items can only be processed after collection (current status: ${request.collectionStatus})`);
+  if (actorRole === "OPERATOR") {
+    if (!request.assignedOperator || String(request.assignedOperator) !== String(actorId)) throw new ApiError(404, "Assignment not found");
+  }
+  // Processing happens after collection. If a payable amount exists, require successful payment first.
+  if (!["COLLECTED", "PAID", "COMPLETED", "AWAITING_PAYMENT"].includes(request.collectionStatus)) {
+    throw new ApiError(409, `Items can only be processed after collection/payment as applicable (current status: ${request.collectionStatus})`);
+  }
+  const amountDue = typeof request.finalAmount === "number" ? request.finalAmount : (request as any).feeCalculation?.totalAmount;
+  if (typeof amountDue === "number" && amountDue > 0 && request.paymentStatus !== "PAID") {
+    throw new ApiError(409, "Payment must be completed before recording recycling/processing results for this request");
+  }
   const now = new Date();
   const items = ensureRequestItems(request);
   for (const itemInput of input.items) {
@@ -604,7 +662,7 @@ export const processCollectionItems = async (
     item.nonRecyclableQuantity = itemInput.nonRecyclableQuantity;
     item.processingStatus = "PROCESSED";
     item.processedAt = now;
-    item.processedBy = adminId as any;
+    item.processedBy = actorId as any;
     if (itemInput.processingNotes !== undefined) item.processingNotes = itemInput.processingNotes.trim() || null;
     if (itemInput.recyclingCenterName !== undefined) item.recyclingCenterName = itemInput.recyclingCenterName.trim() || null;
   }
@@ -668,7 +726,13 @@ export const completeCollectionRequest = async (
   const request = await CollectionRequest.findById(requestId);
   if (!request) throw new ApiError(404, "Collection request not found");
   if (request.collectionStatus === "COMPLETED") return getCollectionRequestByIdForAdmin(requestId);
-  if (request.collectionStatus !== "COLLECTED") throw new ApiError(409, `Only collected requests can be completed (current status: ${request.collectionStatus})`);
+  // Allow completion after payment (or when no fee/payment required) once processing is done.
+  if (!["COLLECTED", "PAID", "AWAITING_PAYMENT"].includes(request.collectionStatus)) {
+    throw new ApiError(409, `Request cannot be completed in status ${request.collectionStatus}`);
+  }
+  if ((request.finalAmount ?? 0) > 0 && request.paymentStatus !== "PAID" && request.collectionStatus !== "COLLECTED") {
+    throw new ApiError(409, "Payment must be completed before this request can be completed");
+  }
   const items = ensureRequestItems(request);
   const allProcessed = items.length > 0 && items.every((it: any) => it.processingStatus === "PROCESSED");
   if (!allProcessed) throw new ApiError(409, "All request categories must be processed before completion");

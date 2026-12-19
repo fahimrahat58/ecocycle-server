@@ -1,4 +1,4 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 import { COLLECTION_STATUSES } from "../../models/index.js";
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
@@ -38,9 +38,9 @@ const collectionStatus = z.preprocess(
   z.enum([...COLLECTION_STATUSES]),
 );
 
-// Operators own the physical collection work only. COMPLETED/CANCELLED are
-// controlled by later verification rules and by the existing customer flow.
-export const OPERATOR_UPDATABLE_STATUSES = ["IN_PROGRESS", "COLLECTED"] as const;
+// Operators own physical pickup work. Scheduling/collection are operator actions;
+// processing/completion are controlled by admin/payment workflow rules.
+export const OPERATOR_UPDATABLE_STATUSES = ["SCHEDULED", "IN_PROGRESS", "COLLECTED"] as const;
 
 const operatorUpdatableStatus = z.preprocess(
   (value) => (typeof value === "string" ? value.trim().toUpperCase() : value),
@@ -147,4 +147,11 @@ export type UpdateAssignmentStatusInput = z.infer<
 >;
 export type CreateOperatorInput = z.infer<typeof createOperatorSchema>;
 export type UpdateOperatorInput = z.infer<typeof updateOperatorSchema>;
+export const schedulePickupSchema = z.object({
+  confirmedPickupDate: z.coerce.date(),
+  confirmedPickupTime: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Confirmed pickup time must use HH:mm (24-hour) format"),
+  notes: z.string().trim().max(500).optional(),
+}).strict();
+
 export type SetOperatorActiveInput = z.infer<typeof setOperatorActiveSchema>;
+export type SchedulePickupInput = z.infer<typeof schedulePickupSchema>;

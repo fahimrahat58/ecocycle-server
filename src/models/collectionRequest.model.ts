@@ -1,4 +1,4 @@
-﻿import mongoose, { type Model, type Types } from "mongoose";
+import mongoose, { type Model, type Types } from "mongoose";
 
 const { Schema, model } = mongoose;
 
@@ -7,8 +7,11 @@ export const COLLECTION_STATUSES = [
   "REQUESTED",
   "APPROVED",
   "ASSIGNED",
+  "SCHEDULED",
   "IN_PROGRESS",
   "COLLECTED",
+  "AWAITING_PAYMENT",
+  "PAID",
   "COMPLETED",
   "CANCELLED",
   "REJECTED",
@@ -97,6 +100,14 @@ export interface ICollectionRequest {
   rejectionReason?: string | null;
   reviewedAt?: Date | null;
   reviewedBy?: Types.ObjectId | null;
+  // Operator-confirmed pickup schedule (additive). Preferred pickup remains the customer's request.
+  confirmedPickupDate?: Date | null;
+  confirmedPickupTime?: string | null;
+  scheduledAt?: Date | null;
+  scheduledBy?: Types.ObjectId | null;
+  actualWasteRecordedAt?: Date | null;
+  // Optional collection proof image (Cloudinary URL) uploaded by operator.
+  collectionProofImageUrl?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -264,6 +275,22 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
     reviewedBy: {
       type: Schema.Types.ObjectId,
       ref: "User",
+      default: null,
+    },
+    confirmedPickupDate: { type: Date, default: null },
+    confirmedPickupTime: {
+      type: String,
+      trim: true,
+      maxlength: [50, "Confirmed pickup time cannot exceed 50 characters"],
+      default: null,
+    },
+    scheduledAt: { type: Date, default: null },
+    scheduledBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    actualWasteRecordedAt: { type: Date, default: null },
+    collectionProofImageUrl: {
+      type: String,
+      trim: true,
+      maxlength: [500, "Collection proof image URL cannot exceed 500 characters"],
       default: null,
     },
   },

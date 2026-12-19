@@ -169,7 +169,9 @@ export const recordCollectionSchema = z
       actualCollectedWeight: positiveWeight,
       collectionNotes: z.string().trim().max(1000).optional(),
     }).strict()).min(1).max(20),
-    // Optional overall notes not stored per-item; ignored-safe? better reject unknowns.
+    actualWasteRecordedAt: z.coerce.date().optional(),
+    collectionProofImageUrl: z.string().trim().url().max(500).optional().nullable(),
+    markCollected: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

@@ -16,6 +16,7 @@ import {
   setOperatorActiveSchema,
   updateAssignmentStatusSchema,
   updateOperatorSchema,
+  schedulePickupSchema,
 } from "./operatorWorkflow.validation.js";
 
 const getOperatorId = (req: Request): Types.ObjectId => {
@@ -131,4 +132,13 @@ export const completeAssignment = asyncHandler(async (req, res) => {
   const operatorId = getOperatorId(req);
   const assignment = await operatorWorkflowService.completeAssignment(operatorId, requestId);
   res.json({ success: true, message: "Collection marked as collected successfully", data: assignment });
+});
+
+
+export const scheduleAssignment = asyncHandler(async (req, res) => {
+  const operatorId = getOperatorId(req);
+  const requestId = parseCollectionRequestId(req.params);
+  const body = validate(schedulePickupSchema, req.body);
+  const assignment = await operatorWorkflowService.scheduleAssignment(operatorId, requestId, body);
+  res.json({ success: true, message: "Pickup scheduled successfully", data: assignment });
 });
