@@ -1,4 +1,4 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 import {
   COLLECTION_STATUSES,
   QUANTITY_UNITS,
@@ -115,11 +115,18 @@ export const createCollectionRequestSchema = z
     }
   });
 
+const sortOrder = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
+  z.enum(["newest", "oldest"]).default("newest"),
+);
+
 export const listCollectionRequestsQuerySchema = z
   .object({
     page,
     limit,
     status: collectionStatus.optional(),
+    search: search.optional(),
+    sort: sortOrder.optional(),
   })
   .strict();
 

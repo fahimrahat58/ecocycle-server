@@ -66,6 +66,8 @@ export interface RequestItemResponse {
   wasteCategory: CategorySummary | null;
   quantity: number;
   unit: QuantityUnit;
+  estimatedPricePerUnit: number | null;
+  estimatedLineTotal: number | null;
   actualCollectedWeight: number | null;
   recyclableQuantity: number | null;
   nonRecyclableQuantity: number | null;
@@ -232,21 +234,33 @@ export const serializeRequestItems = (
     ? ((request as any).items as any[])
     : [{ wasteCategory: request.wasteCategory, quantity: request.quantity, unit: request.unit, processingStatus: "NOT_PROCESSED" }];
 
-  return rawItems.map((item) => ({
-    wasteCategory: categories.get(String(item.wasteCategory)) ?? null,
-    quantity: Number(item.quantity),
-    unit: item.unit,
-    actualCollectedWeight: typeof item.actualCollectedWeight === "number" ? item.actualCollectedWeight : item.actualCollectedWeight === 0 ? 0 : null,
-    recyclableQuantity: typeof item.recyclableQuantity === "number" ? item.recyclableQuantity : item.recyclableQuantity === 0 ? 0 : null,
-    nonRecyclableQuantity: typeof item.nonRecyclableQuantity === "number" ? item.nonRecyclableQuantity : item.nonRecyclableQuantity === 0 ? 0 : null,
-    processingStatus: item.processingStatus === "PROCESSED" ? "PROCESSED" : "NOT_PROCESSED",
-    processedAt: item.processedAt ? new Date(item.processedAt) : null,
-    processedBy: item.processedBy ? String(item.processedBy) : null,
-    processingNotes: item.processingNotes ?? null,
-    recyclingCenterName: item.recyclingCenterName ?? null,
-    collectedAt: item.collectedAt ? new Date(item.collectedAt) : null,
-    collectionNotes: item.collectionNotes ?? null,
-  }));
+  return rawItems.map((item) => {
+    const quantity = Number(item.quantity);
+    const snapshotPrice = typeof item.estimatedPricePerUnit === "number" && Number.isFinite(item.estimatedPricePerUnit)
+      ? item.estimatedPricePerUnit
+      : null;
+    const category = categories.get(String(item.wasteCategory)) ?? null;
+    // Prefer the stored snapshot; fall back to current category price only for legacy requests with no snapshot.
+    const effectivePrice = snapshotPrice ?? (typeof category?.pricePerUnit === "number" && Number.isFinite(category.pricePerUnit) ? category.pricePerUnit : null);
+    const estimatedLineTotal = effectivePrice !== null && Number.isFinite(quantity) ? Math.round(effectivePrice * quantity * 100) / 100 : null;
+    return {
+      wasteCategory: category,
+      quantity,
+      unit: item.unit,
+      estimatedPricePerUnit: effectivePrice,
+      estimatedLineTotal,
+      actualCollectedWeight: typeof item.actualCollectedWeight === "number" ? item.actualCollectedWeight : item.actualCollectedWeight === 0 ? 0 : null,
+      recyclableQuantity: typeof item.recyclableQuantity === "number" ? item.recyclableQuantity : item.recyclableQuantity === 0 ? 0 : null,
+      nonRecyclableQuantity: typeof item.nonRecyclableQuantity === "number" ? item.nonRecyclableQuantity : item.nonRecyclableQuantity === 0 ? 0 : null,
+      processingStatus: item.processingStatus === "PROCESSED" ? "PROCESSED" : "NOT_PROCESSED",
+      processedAt: item.processedAt ? new Date(item.processedAt) : null,
+      processedBy: item.processedBy ? String(item.processedBy) : null,
+      processingNotes: item.processingNotes ?? null,
+      recyclingCenterName: item.recyclingCenterName ?? null,
+      collectedAt: item.collectedAt ? new Date(item.collectedAt) : null,
+      collectionNotes: item.collectionNotes ?? null,
+    };
+  });
 };
 
 const serializeFeeCalculation = (request: CollectionRequestDocument): FeeCalculationResponse | null => {
@@ -397,15 +411,17 @@ const normalizeRequestedItems = (input: CreateCollectionRequestInput) => {
   }));
 };
 
+const roundMoney = (value: number): number => Math.round(value * 100) / 100;
+
 export const createCollectionRequest = async (
   customerId: Types.ObjectId,
   categoryId: Types.ObjectId,
   input: CreateCollectionRequestInput,
 ): Promise<CollectionRequestResponse> => {
   const serviceAreaId = toObjectId(input.serviceArea, "service area id");
-  const items = normalizeRequestedItems(input);
-  const primaryCategoryId = items[0]?.wasteCategory ?? categoryId;
-  const uniqueCategoryIds = [...new Set(items.map((i) => String(i.wasteCategory)))].map((id) => new Types.ObjectId(id));
+  const baseItems = normalizeRequestedItems(input);
+  const primaryCategoryId = baseItems[0]?.wasteCategory ?? categoryId;
+  const uniqueCategoryIds = [...new Set(baseItems.map((i) => String(i.wasteCategory)))].map((id) => new Types.ObjectId(id));
 
   const [categories, serviceArea] = await Promise.all([
     WasteCategory.find({ _id: { $in: uniqueCategoryIds } }).select("name slug imageUrl isActive pricePerUnit"),
@@ -420,6 +436,24 @@ export const createCollectionRequest = async (
   }
   if (!serviceArea) throw new ApiError(400, "Service area not found");
   if (!serviceArea.isActive) throw new ApiError(400, "Service area is not available");
+
+  // Server-side estimate: requested quantity * current active category price.
+  // Snapshot the unit price per item so future category price changes do not affect this request.
+  let estimatedTotal = 0;
+  let estimateComplete = true;
+  const items = baseItems.map((item) => {
+    const cat = byId.get(String(item.wasteCategory));
+    const pricePerUnit = typeof (cat as any)?.pricePerUnit === "number" && Number.isFinite((cat as any).pricePerUnit)
+      ? Number((cat as any).pricePerUnit)
+      : null;
+    if (pricePerUnit === null) {
+      estimateComplete = false;
+    } else {
+      estimatedTotal += pricePerUnit * item.quantity;
+    }
+    return { ...item, estimatedPricePerUnit: pricePerUnit };
+  });
+  const estimatedAmount = estimateComplete ? roundMoney(estimatedTotal) : null;
 
   const legacyQuantity = items.length === 1 ? items[0].quantity : items.reduce((sum, it) => sum + it.quantity, 0);
   const legacyUnit = items[0].unit;
@@ -436,7 +470,7 @@ export const createCollectionRequest = async (
     preferredPickupDate: input.preferredPickupDate,
     preferredPickupTime: input.preferredPickupTime,
     ...(input.additionalNotes === undefined ? {} : { additionalNotes: input.additionalNotes }),
-    estimatedAmount: null,
+    estimatedAmount,
   });
 
   await emitNotificationToAdminsSafely({
@@ -461,9 +495,31 @@ export const listCollectionRequests = async (
 ): Promise<CollectionRequestListResult> => {
   const filter: QueryFilter<ICollectionRequest> = { customer: customerId };
   if (query.status) filter.collectionStatus = query.status;
+  if (query.search) {
+    const s = query.search.trim();
+    if (/^[0-9a-fA-F]{24}$/.test(s)) {
+      // Allow customers to find a request by its own id (ownership still enforced by customer filter).
+      filter._id = toObjectId(s, "request id");
+    } else {
+      const rx = new RegExp(escapeRegex(s), "i");
+      const matchingCategories = await WasteCategory.find({ name: rx }).select("_id").limit(100).lean();
+      const or: QueryFilter<ICollectionRequest>[] = [
+        { pickupAddress: rx },
+        { wasteDetails: rx },
+        { preferredPickupTime: rx },
+      ];
+      if (matchingCategories.length > 0) {
+        const catIds = matchingCategories.map((c) => c._id);
+        or.push({ wasteCategory: { $in: catIds } }, { "items.wasteCategory": { $in: catIds } });
+      }
+      filter.$or = or;
+    }
+  }
+  const sortNewestFirst = (query.sort ?? "newest") !== "oldest";
+  const sort: Record<string, 1 | -1> = sortNewestFirst ? { createdAt: -1, _id: -1 } : { createdAt: 1, _id: 1 };
   const skip = (query.page - 1) * query.limit;
   const [requests, total] = await Promise.all([
-    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+    CollectionRequest.find(filter).sort(sort).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
   const [categories, serviceAreas] = await Promise.all([
@@ -704,7 +760,15 @@ export const calculateRequestFee = async (
   for (const item of items) {
     const cat = byId.get(String((item as any).wasteCategory));
     if (!cat) throw new ApiError(400, "A waste category used by this request no longer exists");
-    const price = typeof (cat as any).pricePerUnit === "number" ? (cat as any).pricePerUnit : null;
+    // Use server-saved per-item price snapshot when present (protects existing requests from future price changes).
+    // Fall back to current category price for legacy requests created before snapshots existed.
+    const snapshotPrice = typeof (item as any).estimatedPricePerUnit === "number" && Number.isFinite((item as any).estimatedPricePerUnit)
+      ? Number((item as any).estimatedPricePerUnit)
+      : null;
+    const currentPrice = typeof (cat as any).pricePerUnit === "number" && Number.isFinite((cat as any).pricePerUnit)
+      ? Number((cat as any).pricePerUnit)
+      : null;
+    const price = snapshotPrice ?? currentPrice;
     if (price === null) throw new ApiError(409, `Category '${(cat as any).name}' has no configured price per unit`);
     const actual = typeof (item as any).actualCollectedWeight === "number" ? (item as any).actualCollectedWeight : null;
     if (actual === null) throw new ApiError(409, "Actual collected weight must be recorded for all categories before calculating fee");

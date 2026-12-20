@@ -6,6 +6,7 @@ import * as customerProfileController from "./customerProfile.controller.js";
 const customerProfileRouter = Router();
 customerProfileRouter.use(authenticate, authorize("CUSTOMER"));
 customerProfileRouter.get("/", customerProfileController.getProfile);
+customerProfileRouter.patch("/", customerProfileController.updateProfile);
 
 const customerPaymentsRouter = Router();
 customerPaymentsRouter.use(authenticate, authorize("CUSTOMER"));

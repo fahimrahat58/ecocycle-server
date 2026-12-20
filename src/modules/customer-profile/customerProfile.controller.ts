@@ -7,6 +7,7 @@ import * as customerProfileService from "./customerProfile.service.js";
 import {
   listCustomerPaymentsQuerySchema,
   listRecyclingResultsQuerySchema,
+  updateCustomerProfileSchema,
 } from "./customerProfile.validation.js";
 
 const getCustomerId = (req: Request): Types.ObjectId => {
@@ -27,6 +28,20 @@ export const getProfile = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     message: "Customer profile retrieved successfully",
+    data: profile,
+  });
+});
+
+export const updateProfile = asyncHandler(async (req, res) => {
+  const body = validate(updateCustomerProfileSchema, req.body);
+  const profile = await customerProfileService.updateCustomerProfile(
+    getCustomerId(req),
+    body,
+  );
+
+  res.json({
+    success: true,
+    message: "Customer profile updated successfully",
     data: profile,
   });
 });

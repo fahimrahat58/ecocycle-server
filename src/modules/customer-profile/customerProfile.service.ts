@@ -2,6 +2,7 @@ import type { QueryFilter, Types } from "mongoose";
 import {
   CollectionRequest,
   Payment,
+  Upload,
   User,
   type CollectionStatus,
   type IPayment,
@@ -19,6 +20,7 @@ import {
 import type {
   ListCustomerPaymentsQuery,
   ListRecyclingResultsQuery,
+  UpdateCustomerProfileInput,
 } from "./customerProfile.validation.js";
 
 export interface CustomerProfile {
@@ -120,6 +122,18 @@ type RecyclingRequest = {
 const nullableNumber = (value?: number | null): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
+const serializeProfile = (user: any): CustomerProfile => ({
+  id: String(user._id),
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  phoneNumber: user.phoneNumber ?? null,
+  image: user.image ?? null,
+  isActive: user.isActive !== false,
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt,
+});
+
 export const getCustomerProfile = async (
   customerId: Types.ObjectId,
 ): Promise<CustomerProfile> => {
@@ -130,18 +144,46 @@ export const getCustomerProfile = async (
   if (!user) {
     throw new ApiError(404, "Customer not found");
   }
+  if (user.role !== "CUSTOMER") {
+    throw new ApiError(403, "Access denied");
+  }
 
-  return {
-    id: String(user._id),
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    phoneNumber: user.phoneNumber ?? null,
-    image: user.image ?? null,
-    isActive: user.isActive !== false,
-    createdAt: user.createdAt,
-    updatedAt: user.updatedAt,
-  };
+  return serializeProfile(user);
+};
+
+export const updateCustomerProfile = async (
+  customerId: Types.ObjectId,
+  input: UpdateCustomerProfileInput,
+): Promise<CustomerProfile> => {
+  // Ownership: only the authenticated customer can update their own record.
+  const user = await User.findById(customerId).select("name email role phoneNumber image isActive createdAt updatedAt");
+  if (!user) {
+    throw new ApiError(404, "Customer not found");
+  }
+  if (user.role !== "CUSTOMER") {
+    throw new ApiError(403, "Access denied");
+  }
+
+  // Image URLs must point to an upload already owned by this customer. This prevents using the
+  // profile endpoint to embed arbitrary external URLs and keeps Cloudinary upload validation as
+  // the file type/size gate (JPEG/PNG/WebP/PDF accepted by uploads; profile UI limits to images).
+  if (input.image !== undefined && input.image !== null) {
+    const ownedUpload = await Upload.exists({
+      owner: customerId,
+      secureUrl: input.image,
+      mimeType: { $in: ["image/jpeg", "image/png", "image/webp"] },
+    });
+    if (!ownedUpload) throw new ApiError(400, "Profile image must be an image uploaded by this customer");
+  }
+
+  // Only allow explicitly safe, user-editable fields. Never role/email/emailVerified/isActive/password/auth ids.
+  if (input.name !== undefined) user.name = input.name;
+  if (input.phoneNumber !== undefined) user.phoneNumber = input.phoneNumber;
+  if (input.image !== undefined) (user as any).image = input.image;
+
+  await user.save();
+
+  return serializeProfile(user.toObject());
 };
 
 export const listCustomerPayments = async (

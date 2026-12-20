@@ -41,6 +41,9 @@ export interface ICollectionRequestItem {
   // Customer-requested quantity (legacy-compatible).
   quantity: number;
   unit: QuantityUnit;
+  // Snapshot of category price at request creation (server-derived). Used for estimate and
+  // as a stable fallback so future category price changes do not affect existing requests.
+  estimatedPricePerUnit?: number | null;
   // Actual collected quantity recorded by operator/admin workflow.
   actualCollectedWeight?: number | null;
   // Processing / recycling record.
@@ -117,6 +120,8 @@ const collectionRequestItemSchema = new Schema<ICollectionRequestItem>(
     wasteCategory: { type: Schema.Types.ObjectId, ref: "WasteCategory", required: true },
     quantity: { type: Number, required: true, min: [0.01, "Quantity must be greater than 0"] },
     unit: { type: String, required: true, enum: { values: [...QUANTITY_UNITS], message: "{VALUE} is not a supported quantity unit" } },
+    // Server-computed snapshot; never accepted from client.
+    estimatedPricePerUnit: { type: Number, default: null, min: [0, "Estimated price per unit cannot be negative"] },
     actualCollectedWeight: { type: Number, default: null, min: [0, "Actual collected weight cannot be negative"] },
     recyclableQuantity: { type: Number, default: null, min: [0, "Recyclable quantity cannot be negative"] },
     nonRecyclableQuantity: { type: Number, default: null, min: [0, "Non-recyclable quantity cannot be negative"] },
