@@ -10,7 +10,7 @@ adminDashboardRouter.use(authenticate, authorize("ADMIN"));
 adminDashboardRouter.get(
   "/stats",
   asyncHandler(async (_req, res) => {
-    const [requestAgg, totalOperators, activeWasteCategories, paidPayments] = await Promise.all([
+    const [requestAgg, totalCustomers, totalOperators, activeWasteCategories, paidPayments, revenueAgg] = await Promise.all([
       CollectionRequest.aggregate<{
         _id: null;
         totalCollectionRequests: number;
@@ -18,21 +18,26 @@ adminDashboardRouter.get(
         requestedRequests: number;
         approvedRequests: number;
         assignedRequests: number;
+        scheduledRequests: number;
         inProgressRequests: number;
         collectedRequests: number;
         completedRequests: number;
         cancelledRequests: number;
         rejectedRequests: number;
         paidRequests: number;
+        totalWasteCollected: number;
+        totalRecycledWaste: number;
+        totalNonRecyclableWaste: number;
       }>([
         {
           $group: {
             _id: null,
             totalCollectionRequests: { $sum: 1 },
-            pendingRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "PENDING"] }, 1, 0] } },
+            pendingRequests: { $sum: { $cond: [{ $in: ["$collectionStatus", ["PENDING", "REQUESTED"]] }, 1, 0] } },
             requestedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "REQUESTED"] }, 1, 0] } },
             approvedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "APPROVED"] }, 1, 0] } },
             assignedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "ASSIGNED"] }, 1, 0] } },
+            scheduledRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "SCHEDULED"] }, 1, 0] } },
             inProgressRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "IN_PROGRESS"] }, 1, 0] } },
             collectedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "COLLECTED"] }, 1, 0] } },
             completedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "COMPLETED"] }, 1, 0] } },
@@ -40,13 +45,21 @@ adminDashboardRouter.get(
             rejectedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "REJECTED"] }, 1, 0] } },
             // Request paymentStatus is synced by existing payment workflows/webhooks.
             paidRequests: { $sum: { $cond: [{ $eq: ["$paymentStatus", "PAID"] }, 1, 0] } },
+            totalWasteCollected: { $sum: { $ifNull: ["$actualTotalQuantity", 0] } },
+            totalRecycledWaste: { $sum: { $ifNull: ["$totalRecyclableQuantity", 0] } },
+            totalNonRecyclableWaste: { $sum: { $ifNull: ["$totalNonRecyclableQuantity", 0] } },
           },
         },
       ]),
+      User.countDocuments({ role: "CUSTOMER" }),
       User.countDocuments({ role: "OPERATOR" }),
       WasteCategory.countDocuments({ isActive: true }),
       // Authoritative successful payments from Payment records.
       Payment.countDocuments({ paymentStatus: "SUCCEEDED" }),
+      Payment.aggregate<{ _id: null; totalRevenue: number }>([
+        { $match: { paymentStatus: "SUCCEEDED" } },
+        { $group: { _id: null, totalRevenue: { $sum: "$amount" } } },
+      ]),
     ]);
 
     const counts = requestAgg[0] ?? {
@@ -55,20 +68,29 @@ adminDashboardRouter.get(
       requestedRequests: 0,
       approvedRequests: 0,
       assignedRequests: 0,
+      scheduledRequests: 0,
       inProgressRequests: 0,
       collectedRequests: 0,
       completedRequests: 0,
       cancelledRequests: 0,
       rejectedRequests: 0,
       paidRequests: 0,
+      totalWasteCollected: 0,
+      totalRecycledWaste: 0,
+      totalNonRecyclableWaste: 0,
     };
+
+    const totalRevenue = revenueAgg[0]?.totalRevenue ?? 0;
 
     res.json({
       success: true,
       message: "Dashboard statistics retrieved successfully",
       data: {
+        totalCustomers,
         totalCollectionRequests: counts.totalCollectionRequests,
+        totalRequests: counts.totalCollectionRequests,
         pendingRequests: counts.pendingRequests,
+        scheduledRequests: counts.scheduledRequests,
         requestedRequests: counts.requestedRequests,
         approvedRequests: counts.approvedRequests,
         assignedRequests: counts.assignedRequests,
@@ -79,6 +101,10 @@ adminDashboardRouter.get(
         rejectedRequests: counts.rejectedRequests,
         paidRequests: counts.paidRequests,
         paidPayments,
+        totalWasteCollected: Number(counts.totalWasteCollected ?? 0),
+        totalRecycledWaste: Number(counts.totalRecycledWaste ?? 0),
+        totalNonRecyclableWaste: Number(counts.totalNonRecyclableWaste ?? 0),
+        totalRevenue: Number(totalRevenue ?? 0),
         totalOperators,
         activeWasteCategories,
       },

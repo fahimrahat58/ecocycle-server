@@ -212,20 +212,29 @@ test("admin can retrieve dashboard stats", async () => {
   const res = await api<any>("GET", "/api/admin/dashboard/stats", adminToken);
   assert.equal(res.status, 200);
   const d = dataOf(res.body);
+  assert.equal(typeof d.totalCustomers, "number");
   assert.equal(typeof d.totalCollectionRequests, "number");
+  assert.equal(typeof d.totalRequests, "number");
   assert.equal(typeof d.pendingRequests, "number");
+  assert.equal(typeof d.scheduledRequests, "number");
   assert.equal(typeof d.assignedRequests, "number");
   assert.equal(typeof d.inProgressRequests, "number");
   assert.equal(typeof d.collectedRequests, "number");
+  assert.equal(typeof d.completedRequests, "number");
   assert.equal(typeof d.paidRequests, "number");
+  assert.equal(typeof d.totalWasteCollected, "number");
+  assert.equal(typeof d.totalRecycledWaste, "number");
+  assert.equal(typeof d.totalNonRecyclableWaste, "number");
+  assert.equal(typeof d.totalRevenue, "number");
   assert.equal(typeof d.totalOperators, "number");
   assert.equal(typeof d.activeWasteCategories, "number");
+  assert.ok(d.totalCustomers >= 1);
   assert.ok(d.totalCollectionRequests >= 4);
+  assert.equal(d.totalRequests, d.totalCollectionRequests);
   assert.ok(d.paidRequests >= 1);
+  assert.ok(d.totalRevenue >= 75);
   assert.ok(d.totalOperators >= 1);
   assert.ok(d.activeWasteCategories >= 1);
-  // consistency: status buckets sum to total
-  assert.equal(d.pendingRequests + d.assignedRequests + d.inProgressRequests + d.collectedRequests + ((d.totalCollectionRequests - d.pendingRequests - d.assignedRequests - d.inProgressRequests - d.collectedRequests)), d.totalCollectionRequests);
 });
 
 test("non-admin and unauthenticated access is rejected", async () => {

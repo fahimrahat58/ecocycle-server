@@ -16,28 +16,35 @@ const positiveInteger = (max: number) =>
     z.number().int().min(1).max(max),
   );
 
-export const setFinalAmountSchema = z
-  .object({
-    finalAmount: z
-      .number()
-      .finite("Final amount must be a finite number")
-      .positive("Final amount must be greater than 0")
-      .max(
-        MAX_FINAL_AMOUNT,
-        `Final amount cannot exceed ${MAX_FINAL_AMOUNT}`,
-      )
-      .refine(
-        (value) => {
-          const cents = Math.round(value * 100);
-          return (
-            Number.isSafeInteger(cents) &&
-            Math.abs(value - cents / 100) < Number.EPSILON * 100
-          );
-        },
-        "Final amount cannot have more than 2 decimal places",
-      ),
-  })
-  .strict();
+export const setFinalAmountSchema = z.preprocess(
+  (value) => (value === undefined ? {} : value),
+  z
+    .object({
+      // Legacy compatibility: older admin clients sent finalAmount. The server now
+      // computes the authoritative fee from actual collected weights + category
+      // price snapshots, so this value is ignored when present.
+      finalAmount: z
+        .number()
+        .finite("Final amount must be a finite number")
+        .positive("Final amount must be greater than 0")
+        .max(
+          MAX_FINAL_AMOUNT,
+          `Final amount cannot exceed ${MAX_FINAL_AMOUNT}`,
+        )
+        .refine(
+          (value) => {
+            const cents = Math.round(value * 100);
+            return (
+              Number.isSafeInteger(cents) &&
+              Math.abs(value - cents / 100) < Number.EPSILON * 100
+            );
+          },
+          "Final amount cannot have more than 2 decimal places",
+        )
+        .optional(),
+    })
+    .strict(),
+);
 
 // Payment requests must not accept a client-supplied amount, currency or
 // payment status. An empty body is the only valid payload.

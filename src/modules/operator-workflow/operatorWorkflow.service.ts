@@ -516,21 +516,17 @@ export const deleteOperator = async (
   const operator = await ensureOperatorRecordExists(operatorId);
   const referenceCount = await CollectionRequest.countDocuments({ assignedOperator: operatorId });
 
-  if (referenceCount > 0) {
-    if (isOperatorActive(operator)) {
-      await User.updateOne({ _id: operatorId, role: "OPERATOR" }, { $set: { isActive: false } });
-    }
-    return { action: "deactivated", operatorId: String(operatorId), referenceCount };
+  // Safe default: never hard-delete operator/auth records. Deactivate instead so
+  // assignment history and audit references remain intact.
+  if (isOperatorActive(operator)) {
+    await User.updateOne({ _id: operatorId, role: "OPERATOR" }, { $set: { isActive: false } });
   }
 
-  // Remove Better Auth credential account rows first/with cleanup, then the
-  // user record. This is only for unused operators with no assignment history.
-  const db = mongoose.connection.db;
-  if (db) {
-    await db.collection("account").deleteMany({ userId: operatorId, providerId: "credential" });
-  }
-  await User.deleteOne({ _id: operatorId, role: "OPERATOR" });
-  return { action: "deleted", operatorId: String(operatorId), referenceCount: 0 };
+  return {
+    action: "deactivated",
+    operatorId: String(operatorId),
+    referenceCount,
+  };
 };
 
 export const assignOperator = async (
