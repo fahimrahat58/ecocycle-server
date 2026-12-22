@@ -7,7 +7,7 @@
     "test": "node --import tsx --test test/*.test.ts",
     "dev": "tsx watch src/server.ts",
     "bootstrap:admin": "tsx src/scripts/bootstrap-admin.ts",
-    "build": "tsc",
+    "build": "node ./node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "node dist/server.js"
   },
   "keywords": [],
@@ -33,5 +33,8 @@
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild": true
   }
 }
