@@ -280,8 +280,11 @@ export const deleteCategory = async (
     throw new ApiError(404, "Category not found");
   }
 
+  // Count both the legacy primary category field and multi-category request
+  // items. A category referenced only by an item must be deactivated (not
+  // hard-deleted) so historical requests keep their saved category data.
   const referenceCount = await CollectionRequest.countDocuments({
-    wasteCategory: id,
+    $or: [{ wasteCategory: id }, { "items.wasteCategory": id }],
   });
 
   if (referenceCount > 0) {

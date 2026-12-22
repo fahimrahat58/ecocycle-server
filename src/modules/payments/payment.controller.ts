@@ -3,6 +3,7 @@ import type { Types } from "mongoose";
 import { ApiError } from "../../utils/api-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
 import { toObjectId, validate } from "../../utils/validation.js";
+import { calculateRequestFee } from "../collection-requests/collectionRequest.service.js";
 import * as paymentService from "./payment.service.js";
 import * as paymentAdminService from "./payment.admin.service.js";
 import {
@@ -23,6 +24,16 @@ const getCustomerId = (req: Request): Types.ObjectId => {
   return toObjectId(customerId, "customer id");
 };
 
+const getAdminId = (req: Request): Types.ObjectId => {
+  const adminId = req.user?.id;
+
+  if (!adminId) {
+    throw new ApiError(401, "Authentication required");
+  }
+
+  return toObjectId(adminId, "admin id");
+};
+
 const parseCollectionRequestId = (params: unknown): Types.ObjectId => {
   const { id } = validate(collectionRequestPaymentIdParamSchema, params);
   return toObjectId(id, "collection request id");
@@ -30,12 +41,16 @@ const parseCollectionRequestId = (params: unknown): Types.ObjectId => {
 
 export const setFinalAmount = asyncHandler(async (req, res) => {
   const requestId = parseCollectionRequestId(req.params);
-  const body = validate(setFinalAmountSchema, req.body);
-  const request = await paymentService.setFinalAmount(requestId, body);
+  // Legacy endpoint kept for existing admin clients. The amount is computed
+  // from actual collected weights and saved category price snapshots; any
+  // client-sent amount is ignored to prevent arbitrary admin overrides.
+  validate(setFinalAmountSchema, req.body);
+  const adminId = getAdminId(req);
+  const request = await calculateRequestFee(requestId, adminId);
 
   res.json({
     success: true,
-    message: "Final amount set successfully",
+    message: "Final fee calculated from actual collected weights",
     data: request,
   });
 });

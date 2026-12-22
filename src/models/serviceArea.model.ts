@@ -5,6 +5,7 @@ const { Schema, model } = mongoose;
 export interface IServiceArea {
   name: string;
   normalizedName: string;
+  cityOrDistrict?: string;
   description?: string;
   isActive: boolean;
   createdAt: Date;
@@ -27,6 +28,12 @@ const serviceAreaSchema = new Schema<IServiceArea>(
       trim: true,
       lowercase: true,
       maxlength: 100,
+    },
+    cityOrDistrict: {
+      type: String,
+      trim: true,
+      maxlength: [100, "City or district cannot exceed 100 characters"],
+      default: undefined,
     },
     description: {
       type: String,

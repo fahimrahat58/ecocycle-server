@@ -3,15 +3,18 @@ import { hashPassword } from "better-auth/crypto";
 import {
   CollectionRequest,
   User,
+  WasteCategory,
   type CollectionStatus,
   type ICollectionRequest,
   type IUser,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
 import { getDuplicateKeyValue, isDuplicateKeyError } from "../../utils/mongo-error.js";
+import { formatRequestNumber } from "../../utils/request-display.js";
 import { escapeRegex } from "../../utils/validation.js";
 import {
   buildPagination,
+  completeCollectionRequest,
   loadCategorySummaries,
   serializeCollectionRequest,
   type CategorySummary,
@@ -46,7 +49,10 @@ type CustomerSummarySource = Pick<IUser, "name"> & {
 };
 
 const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "APPROVED"];
+// Admin approval now assigns an operator while keeping the request APPROVED,
+// so reassignment must accept APPROVED as well as ASSIGNED/IN_PROGRESS.
 const REASSIGNABLE_STATUSES: readonly CollectionStatus[] = [
+  "APPROVED",
   "ASSIGNED",
   "IN_PROGRESS",
 ];
@@ -212,6 +218,47 @@ export const ensureActiveOperatorAccess = async (operatorId: Types.ObjectId): Pr
   }
 };
 
+const buildAssignmentFilter = async (
+  operatorId: Types.ObjectId,
+  query: ListMyAssignmentsQuery,
+): Promise<QueryFilter<ICollectionRequest>> => {
+  const filter: QueryFilter<ICollectionRequest> = { assignedOperator: operatorId };
+  if (query.status) filter.collectionStatus = query.status;
+
+  if (query.search) {
+    const rx = new RegExp(escapeRegex(query.search), "i");
+    const [customers, categories] = await Promise.all([
+      User.find({ name: rx, role: "CUSTOMER" }).select("_id").lean(),
+      WasteCategory.find({ name: rx }).select("_id").lean(),
+    ]);
+
+    const clauses: QueryFilter<ICollectionRequest>[] = [
+      { wasteDetails: rx },
+      { pickupAddress: rx },
+      { additionalNotes: rx },
+    ];
+    if (/^[0-9a-fA-F]{24}$/.test(query.search)) {
+      clauses.push({ _id: new Types.ObjectId(query.search) });
+    }
+    if (customers.length > 0) {
+      clauses.push({ customer: { $in: customers.map((c) => c._id) } });
+    }
+    if (categories.length > 0) {
+      const categoryIds = categories.map((c) => c._id);
+      clauses.push({ wasteCategory: { $in: categoryIds } });
+      clauses.push({ "items.wasteCategory": { $in: categoryIds } });
+    }
+    filter.$and = [...(filter.$and ?? []), { $or: clauses }];
+  }
+
+  return filter;
+};
+
+const assignmentSort = (query: ListMyAssignmentsQuery) =>
+  query.sort === "oldest"
+    ? ({ createdAt: 1, _id: 1 } as const)
+    : ({ createdAt: -1, _id: -1 } as const);
+
 const getRequestState = async (requestId: Types.ObjectId) => {
   return CollectionRequest.findById(requestId)
     .select("collectionStatus assignedOperator customer")
@@ -295,11 +342,10 @@ export const listOperatorAssignmentsForAdmin = async (
 ): Promise<AssignmentListResult> => {
   await ensureOperatorRecordExists(operatorId);
   // Admin may view assignments for inactive operators too; do NOT require active operator access.
-  const filter: QueryFilter<ICollectionRequest> = { assignedOperator: operatorId };
-  if (query.status) filter.collectionStatus = query.status;
+  const filter = await buildAssignmentFilter(operatorId, query);
   const skip = (query.page - 1) * query.limit;
   const [requests, total] = await Promise.all([
-    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+    CollectionRequest.find(filter).sort(assignmentSort(query)).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
   return {
@@ -464,6 +510,29 @@ export const setOperatorActive = async (
   return serializeOperator(updated as OperatorSummarySource);
 };
 
+export const deleteOperator = async (
+  operatorId: Types.ObjectId,
+): Promise<{ action: "deleted" | "deactivated"; operatorId: string; referenceCount: number }> => {
+  const operator = await ensureOperatorRecordExists(operatorId);
+  const referenceCount = await CollectionRequest.countDocuments({ assignedOperator: operatorId });
+
+  if (referenceCount > 0) {
+    if (isOperatorActive(operator)) {
+      await User.updateOne({ _id: operatorId, role: "OPERATOR" }, { $set: { isActive: false } });
+    }
+    return { action: "deactivated", operatorId: String(operatorId), referenceCount };
+  }
+
+  // Remove Better Auth credential account rows first/with cleanup, then the
+  // user record. This is only for unused operators with no assignment history.
+  const db = mongoose.connection.db;
+  if (db) {
+    await db.collection("account").deleteMany({ userId: operatorId, providerId: "credential" });
+  }
+  await User.deleteOne({ _id: operatorId, role: "OPERATOR" });
+  return { action: "deleted", operatorId: String(operatorId), referenceCount: 0 };
+};
+
 export const assignOperator = async (
   requestId: Types.ObjectId,
   input: AssignOperatorInput,
@@ -497,7 +566,7 @@ export const assignOperator = async (
   await emitNotificationSafely({
     userId: operatorId,
     title: "New collection assignment",
-    message: `You were assigned to collection request ${String(updated._id)}.`,
+    message: `You were assigned to collection request ${formatRequestNumber(updated._id)}.`,
     type: "OPERATOR_ASSIGNED",
     relatedRequestId: updated._id as Types.ObjectId,
     dedupeKey: `collection-request:${String(updated._id)}:assigned:${operatorId.toHexString()}`,
@@ -541,7 +610,7 @@ export const reassignOperator = async (
   await emitNotificationSafely({
     userId: operatorId,
     title: "Collection request reassigned to you",
-    message: `You were assigned to collection request ${String(updated._id)}.`,
+    message: `You were assigned to collection request ${formatRequestNumber(updated._id)}.`,
     type: "OPERATOR_ASSIGNED",
     relatedRequestId: updated._id as Types.ObjectId,
     dedupeKey: `collection-request:${String(updated._id)}:assigned:${operatorId.toHexString()}`,
@@ -550,7 +619,7 @@ export const reassignOperator = async (
     await emitNotificationSafely({
       userId: previousOperatorId,
       title: "Collection request reassigned",
-      message: `Collection request ${String(updated._id)} was reassigned to another operator.`,
+      message: `Collection request ${formatRequestNumber(updated._id)} was reassigned to another operator.`,
       type: "OPERATOR_REASSIGNED",
       relatedRequestId: updated._id as Types.ObjectId,
       dedupeKey: `collection-request:${String(updated._id)}:reassigned-away:${String(previousOperatorId)}:${operatorId.toHexString()}`,
@@ -568,11 +637,10 @@ export const listMyAssignments = async (
   query: ListMyAssignmentsQuery,
 ): Promise<AssignmentListResult> => {
   await ensureActiveOperatorAccess(operatorId);
-  const filter: QueryFilter<ICollectionRequest> = { assignedOperator: operatorId };
-  if (query.status) filter.collectionStatus = query.status;
+  const filter = await buildAssignmentFilter(operatorId, query);
   const skip = (query.page - 1) * query.limit;
   const [requests, total] = await Promise.all([
-    CollectionRequest.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+    CollectionRequest.find(filter).sort(assignmentSort(query)).skip(skip).limit(query.limit),
     CollectionRequest.countDocuments(filter),
   ]);
   return {
@@ -613,7 +681,7 @@ export const scheduleAssignment = async (
   await emitNotificationSafely({
     userId: updated.customer as Types.ObjectId,
     title: "Pickup scheduled",
-    message: `Pickup for collection request ${String(updated._id)} has been scheduled for ${input.confirmedPickupDate.toISOString().slice(0,10)} ${input.confirmedPickupTime}.`,
+    message: `Pickup for collection request ${formatRequestNumber(updated._id)} has been scheduled for ${input.confirmedPickupDate.toISOString().slice(0,10)} ${input.confirmedPickupTime}.`,
     type: "PICKUP_SCHEDULED" as any,
     relatedRequestId: updated._id as Types.ObjectId,
     dedupeKey: `collection-request:${String(updated._id)}:scheduled:${input.confirmedPickupDate.toISOString().slice(0,10)}:${input.confirmedPickupTime}:customer:${String(updated.customer)}`,
@@ -669,14 +737,14 @@ export const updateAssignmentStatus = async (
     await emitNotificationSafely({
       userId: updated.customer as Types.ObjectId,
       title: "Waste collected",
-      message: `Waste for collection request ${String(updated._id)} has been collected.`,
+      message: `Waste for collection request ${formatRequestNumber(updated._id)} has been collected.`,
       type: "WASTE_COLLECTED",
       relatedRequestId: updated._id as Types.ObjectId,
       dedupeKey: `collection-request:${String(updated._id)}:collected:customer:${String(updated.customer)}`,
     });
     await emitNotificationToAdminsSafely({
       title: "Waste collected",
-      message: `Collection request ${String(updated._id)} was marked as collected by the assigned operator.`,
+      message: `Collection request ${formatRequestNumber(updated._id)} was marked as collected by the assigned operator.`,
       type: "WASTE_COLLECTED",
       relatedRequestId: updated._id as Types.ObjectId,
       dedupeKeyBase: `collection-request:${String(updated._id)}:collected`,
@@ -691,6 +759,10 @@ export const completeAssignment = async (
   operatorId: Types.ObjectId,
   requestId: Types.ObjectId,
 ): Promise<OperatorAssignmentResponse> => {
-  return updateAssignmentStatus(operatorId, requestId, { collectionStatus: "COLLECTED" });
+  await ensureActiveOperatorAccess(operatorId);
+  // Enforce ownership before delegating to the shared completion guards.
+  await getMyAssignment(operatorId, requestId);
+  await completeCollectionRequest(requestId, operatorId);
+  return getMyAssignment(operatorId, requestId);
 };
 

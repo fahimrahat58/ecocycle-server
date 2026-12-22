@@ -46,6 +46,11 @@ interface MonthCount {
   count: number;
 }
 
+interface MonthAmount {
+  month: string;
+  amount: number;
+}
+
 interface CategoryAccumulator {
   categoryId: string;
   requestCount: number;
@@ -55,10 +60,16 @@ interface CategoryAccumulator {
 }
 
 export interface AdminAnalyticsSummary {
+  totalCustomers: number;
   totalRequests: number;
+  pendingRequests: number;
+  scheduledRequests: number;
   completedRequests: number;
   collectedRequests: number;
   paidRequests: number;
+  totalWasteCollected: number;
+  totalRecycledWaste: number;
+  totalNonRecyclableWaste: number;
   totalRevenue: number;
   totalOperators: number;
   activeCategories: number;
@@ -68,6 +79,7 @@ export interface AdminAnalyticsData {
   summary: AdminAnalyticsSummary;
   statusBreakdown: StatusCount[];
   monthlyRequests: MonthCount[];
+  monthlyRevenue: MonthAmount[];
   categoryBreakdown: Array<{
     categoryId: string;
     categoryName: string;
@@ -101,6 +113,9 @@ export interface CustomerAnalyticsData {
 
 export interface OperatorAnalyticsSummary {
   totalAssignments: number;
+  // Assigned but not yet scheduled: APPROVED/ASSIGNED.
+  newAssignments: number;
+  scheduledAssignments: number;
   completedAssignments: number;
   collectedAssignments: number;
   inProgressAssignments: number;
@@ -182,6 +197,22 @@ const buildMonthlyCounts = (
   }
 
   return keys.map((month) => ({ month, count: counts.get(month) ?? 0 }));
+};
+
+const buildMonthlyRevenue = (payments: AnalyticPayment[]): MonthAmount[] => {
+  const keys = lastSixMonthKeys();
+  const amounts = new Map<string, number>(keys.map((key) => [key, 0]));
+
+  for (const payment of payments) {
+    if (payment.paymentStatus !== "SUCCEEDED") continue;
+    if (!(payment.createdAt instanceof Date) || Number.isNaN(payment.createdAt.getTime())) continue;
+    const key = payment.createdAt.toISOString().slice(0, 7);
+    if (amounts.has(key)) {
+      amounts.set(key, (amounts.get(key) ?? 0) + finiteNumber(payment.amount));
+    }
+  }
+
+  return keys.map((month) => ({ month, amount: amounts.get(month) ?? 0 }));
 };
 
 const collectCategoryIds = (requests: AnalyticRequest[]): Types.ObjectId[] => {
@@ -266,12 +297,13 @@ const countStatus = (
 ): number => requests.filter((request) => request.collectionStatus === status).length;
 
 export const getAdminAnalytics = async (): Promise<AdminAnalyticsData> => {
-  const [rawRequests, rawPayments, totalOperators, activeCategories] =
+  const [rawRequests, rawPayments, totalCustomers, totalOperators, activeCategories] =
     await Promise.all([
       CollectionRequest.find()
         .select("collectionStatus paymentStatus wasteCategory items createdAt")
         .lean(),
       Payment.find().select("paymentStatus amount createdAt").lean(),
+      User.countDocuments({ role: "CUSTOMER" }),
       User.countDocuments({ role: "OPERATOR" }),
       WasteCategory.countDocuments({ isActive: true }),
     ]);
@@ -280,13 +312,29 @@ export const getAdminAnalytics = async (): Promise<AdminAnalyticsData> => {
   const payments = rawPayments as unknown as AnalyticPayment[];
   const categories = await loadCategorySummaries(collectCategoryIds(requests));
   const accumulators = buildCategoryAccumulators(requests);
+  const allAccumulators = [...accumulators.values()];
 
   return {
     summary: {
+      totalCustomers,
       totalRequests: requests.length,
+      pendingRequests: countStatus(requests, "PENDING"),
+      scheduledRequests: countStatus(requests, "SCHEDULED"),
       completedRequests: countStatus(requests, "COMPLETED"),
       collectedRequests: countStatus(requests, "COLLECTED"),
       paidRequests: requests.filter((request) => request.paymentStatus === "PAID").length,
+      totalWasteCollected: allAccumulators.reduce(
+        (total, accumulator) => total + accumulator.collectedWeight,
+        0,
+      ),
+      totalRecycledWaste: allAccumulators.reduce(
+        (total, accumulator) => total + accumulator.recycledQuantity,
+        0,
+      ),
+      totalNonRecyclableWaste: allAccumulators.reduce(
+        (total, accumulator) => total + accumulator.nonRecyclableQuantity,
+        0,
+      ),
       totalRevenue: payments.reduce(
         (total, payment) =>
           payment.paymentStatus === "SUCCEEDED"
@@ -299,6 +347,7 @@ export const getAdminAnalytics = async (): Promise<AdminAnalyticsData> => {
     },
     statusBreakdown: buildStatusBreakdown(requests),
     monthlyRequests: buildMonthlyCounts(requests.map((request) => request.createdAt)),
+    monthlyRevenue: buildMonthlyRevenue(payments),
     categoryBreakdown: topFive(accumulators).map((accumulator) => ({
       categoryId: accumulator.categoryId,
       categoryName: categoryName(categories, accumulator.categoryId),
@@ -374,6 +423,9 @@ export const getOperatorAnalytics = async (
   return {
     summary: {
       totalAssignments: requests.length,
+      newAssignments:
+        countStatus(requests, "APPROVED") + countStatus(requests, "ASSIGNED"),
+      scheduledAssignments: countStatus(requests, "SCHEDULED"),
       completedAssignments: countStatus(requests, "COMPLETED"),
       collectedAssignments: countStatus(requests, "COLLECTED"),
       inProgressAssignments: countStatus(requests, "IN_PROGRESS"),

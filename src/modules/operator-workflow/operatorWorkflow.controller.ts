@@ -75,6 +75,19 @@ export const setOperatorActive = asyncHandler(async (req, res) => {
   });
 });
 
+export const deleteOperator = asyncHandler(async (req, res) => {
+  const operatorId = parseOperatorId(req.params);
+  const result = await operatorWorkflowService.deleteOperator(operatorId);
+  res.json({
+    success: true,
+    message:
+      result.action === "deactivated"
+        ? "Operator has existing assignment records and was deactivated instead of deleted"
+        : "Operator deleted successfully",
+    data: result,
+  });
+});
+
 export const listOperatorAssignments = asyncHandler(async (req, res) => {
   const operatorId = parseOperatorId(req.params);
   const query = validate(listMyAssignmentsQuerySchema, req.query);
@@ -131,7 +144,7 @@ export const completeAssignment = asyncHandler(async (req, res) => {
   const requestId = parseCollectionRequestId(req.params);
   const operatorId = getOperatorId(req);
   const assignment = await operatorWorkflowService.completeAssignment(operatorId, requestId);
-  res.json({ success: true, message: "Collection marked as collected successfully", data: assignment });
+  res.json({ success: true, message: "Collection request completed successfully", data: assignment });
 });
 
 

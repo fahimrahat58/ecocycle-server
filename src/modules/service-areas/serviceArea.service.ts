@@ -10,6 +10,7 @@ type ServiceAreaDocument = HydratedDocument<IServiceArea>;
 export interface ServiceAreaResponse {
   id: string;
   name: string;
+  cityOrDistrict?: string;
   description?: string;
   isActive: boolean;
   createdAt: Date;
@@ -24,6 +25,7 @@ export interface ServiceAreaListResult {
 const serialize = (area: ServiceAreaDocument | (IServiceArea & { _id: Types.ObjectId })): ServiceAreaResponse => ({
   id: String((area as any)._id),
   name: area.name,
+  ...(area.cityOrDistrict ? { cityOrDistrict: area.cityOrDistrict } : {}),
   ...(area.description ? { description: area.description } : {}),
   isActive: area.isActive,
   createdAt: area.createdAt,
@@ -46,6 +48,9 @@ export const createServiceArea = async (input: CreateServiceAreaInput): Promise<
   const area = await ServiceArea.create({
     name,
     normalizedName: name.toLowerCase(),
+    ...(input.cityOrDistrict !== undefined
+      ? { cityOrDistrict: input.cityOrDistrict.trim() || undefined }
+      : {}),
     ...(input.description !== undefined ? { description: input.description.trim() || undefined } : {}),
     isActive: input.isActive ?? true,
   });
@@ -83,6 +88,10 @@ export const updateServiceArea = async (id: Types.ObjectId, input: UpdateService
     await ensureUnique(name, id);
     existing.name = name;
     existing.normalizedName = name.toLowerCase();
+  }
+  if (input.cityOrDistrict !== undefined) {
+    existing.cityOrDistrict =
+      input.cityOrDistrict === null ? undefined : (input.cityOrDistrict.trim() || undefined);
   }
   if (input.description !== undefined) {
     existing.description = input.description === null ? undefined : (input.description.trim() || undefined);

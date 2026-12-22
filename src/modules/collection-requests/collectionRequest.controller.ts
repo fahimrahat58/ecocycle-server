@@ -29,6 +29,12 @@ const getAdminId = (req: Request): Types.ObjectId => {
   return toObjectId(adminId, "admin id");
 };
 
+const getOperatorId = (req: Request): Types.ObjectId => {
+  const operatorId = req.user?.id;
+  if (!operatorId) throw new ApiError(401, "Authentication required");
+  return toObjectId(operatorId, "operator id");
+};
+
 const parseCollectionRequestId = (params: unknown) => {
   const { id } = validate(collectionRequestIdParamSchema, params);
   return toObjectId(id, "collection request id");
@@ -124,6 +130,14 @@ export const calculateCollectionFee = asyncHandler(async (req, res) => {
   const adminId = getAdminId(req);
   const request = await collectionRequestService.calculateRequestFee(id, adminId);
   res.json({ success: true, message: "Collection fee calculated successfully", data: request });
+});
+
+export const calculateAssignmentFee = asyncHandler(async (req, res) => {
+  const id = parseCollectionRequestId(req.params);
+  validate(calculateFeeSchema, req.body);
+  const operatorId = getOperatorId(req);
+  const request = await collectionRequestService.calculateAssignmentFee(id, operatorId);
+  res.json({ success: true, message: "Final fee confirmed and customer notified", data: request });
 });
 
 export const completeCollectionRequest = asyncHandler(async (req, res) => {

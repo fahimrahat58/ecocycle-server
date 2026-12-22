@@ -203,7 +203,12 @@ export const createCheckoutSession = async (
     throw new ApiError(404, "Collection request not found");
   }
 
-  if (request.collectionStatus !== "COLLECTED") {
+  // Fee confirmation may move a collected request to AWAITING_PAYMENT before
+  // checkout starts. Both states represent a collected request with a final fee.
+  if (
+    request.collectionStatus !== "COLLECTED" &&
+    request.collectionStatus !== "AWAITING_PAYMENT"
+  ) {
     throw new ApiError(409, "Payment can only start after collection");
   }
 

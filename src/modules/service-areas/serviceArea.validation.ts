@@ -8,16 +8,19 @@ const positiveInteger = (max: number) =>
   }, z.number().int().min(1).max(max));
 
 const name = z.string().trim().min(2).max(100);
+const cityOrDistrict = z.string().trim().max(100).optional();
 const description = z.string().trim().max(500).optional();
 
 export const createServiceAreaSchema = z.object({
   name,
+  cityOrDistrict,
   description,
   isActive: z.boolean().optional(),
 }).strict();
 
 export const updateServiceAreaSchema = z.object({
   name: name.optional(),
+  cityOrDistrict: z.union([cityOrDistrict, z.literal(null)]).optional(),
   description: z.union([description, z.literal(null)]).optional(),
   isActive: z.boolean().optional(),
 }).strict().refine((v) => Object.keys(v).length > 0, { message: "At least one field must be provided for update" });

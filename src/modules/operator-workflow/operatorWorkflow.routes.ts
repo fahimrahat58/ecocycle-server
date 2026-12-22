@@ -11,6 +11,7 @@ adminOperatorRouter.post("/", operatorWorkflowController.createOperator);
 adminOperatorRouter.get("/:id", operatorWorkflowController.getOperatorById);
 adminOperatorRouter.patch("/:id", operatorWorkflowController.updateOperator);
 adminOperatorRouter.patch("/:id/active", operatorWorkflowController.setOperatorActive);
+adminOperatorRouter.delete("/:id", operatorWorkflowController.deleteOperator);
 adminOperatorRouter.get("/:id/assignments", operatorWorkflowController.listOperatorAssignments);
 
 const adminCollectionRequestRouter = Router();
@@ -27,6 +28,9 @@ operatorCollectionRequestRouter.get("/:id", operatorWorkflowController.getMyAssi
 operatorCollectionRequestRouter.patch("/:id/status", operatorWorkflowController.updateAssignmentStatus);
 operatorCollectionRequestRouter.post("/:id/schedule", operatorWorkflowController.scheduleAssignment);
 operatorCollectionRequestRouter.post("/:id/complete", operatorWorkflowController.completeAssignment);
+operatorCollectionRequestRouter.post("/:id/calculate-fee", (req, res, next) =>
+  import("../collection-requests/collectionRequest.controller.js").then((m) => m.calculateAssignmentFee(req, res, next)).catch(next)
+);
 // Operator records actual collected weights (no pricing/payment control).
 operatorCollectionRequestRouter.post("/:id/collected-weights", (req, res, next) =>
   import("../collection-requests/collectionRequest.controller.js").then((m) => m.recordCollectedWeights(req, res, next)).catch(next)

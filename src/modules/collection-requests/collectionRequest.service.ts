@@ -4,6 +4,7 @@ import {
   Payment,
   User,
   ServiceArea,
+  Upload,
   WasteCategory,
   type CollectionStatus,
   type ICollectionRequest,
@@ -13,6 +14,7 @@ import {
   type RequestPaymentStatus,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
+import { formatRequestNumber } from "../../utils/request-display.js";
 import { escapeRegex, toObjectId } from "../../utils/validation.js";
 import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
 import { ensureActiveOperatorExistsForAssignment } from "../operator-workflow/operatorAssignment.guard.js";
@@ -44,6 +46,7 @@ export interface CategorySummary {
 export interface ServiceAreaSummary {
   id: string;
   name: string;
+  cityOrDistrict?: string;
   description?: string;
   isActive: boolean;
 }
@@ -202,6 +205,7 @@ const serializeCategory = (category: CategorySummarySource): CategorySummary => 
 const serializeServiceArea = (area: ServiceAreaSummarySource): ServiceAreaSummary => ({
   id: String(area._id),
   name: area.name,
+  ...((area as any).cityOrDistrict ? { cityOrDistrict: (area as any).cityOrDistrict } : {}),
   ...(area.description ? { description: area.description } : {}),
   isActive: area.isActive,
 });
@@ -532,6 +536,23 @@ export const listCollectionRequests = async (
   };
 };
 
+const findRequestIdsByShortNumber = async (search: string): Promise<Types.ObjectId[]> => {
+  const normalized = search.trim().replace(/^#/, "").toLowerCase();
+  if (!/^[0-9a-f]{8}$/.test(normalized)) return [];
+  const matches = await CollectionRequest.find({
+    $expr: {
+      $regexMatch: {
+        input: { $toLower: { $toString: "$_id" } },
+        regex: `${normalized}$`,
+      },
+    },
+  })
+    .select("_id")
+    .limit(50)
+    .lean();
+  return matches.map((m) => m._id as Types.ObjectId);
+};
+
 export const listCollectionRequestsForAdmin = async (
   query: AdminListCollectionRequestsQuery,
 ): Promise<AdminCollectionRequestListResult> => {
@@ -548,15 +569,17 @@ export const listCollectionRequestsForAdmin = async (
       filter.$or = [{ _id: oid }, { customer: oid }, { assignedOperator: oid }, { wasteCategory: oid }];
     } else {
       const rx = new RegExp(escapeRegex(s), "i");
-      const [matchingCustomers, matchingOperators] = await Promise.all([
+      const [matchingCustomers, matchingOperators, shortIdMatches] = await Promise.all([
         User.find({ role: "CUSTOMER", $or: [{ name: rx }, { email: rx }] }).select("_id").limit(200).lean(),
         User.find({ role: "OPERATOR", $or: [{ name: rx }, { email: rx }] }).select("_id").limit(200).lean(),
+        findRequestIdsByShortNumber(s),
       ]);
       const or: QueryFilter<ICollectionRequest>[] = [
         { pickupAddress: rx },
         { wasteDetails: rx },
         { preferredPickupTime: rx },
       ];
+      if (shortIdMatches.length > 0) or.push({ _id: { $in: shortIdMatches } });
       if (matchingCustomers.length > 0) or.push({ customer: { $in: matchingCustomers.map((u) => u._id) } });
       if (matchingOperators.length > 0) or.push({ assignedOperator: { $in: matchingOperators.map((u) => u._id) } });
       filter.$or = or;
@@ -630,6 +653,27 @@ const assertCategoryInRequest = (request: any, categoryId: string) => {
   return found;
 };
 
+const verifyOperatorProofUpload = async (
+  requestId: Types.ObjectId,
+  operatorId: Types.ObjectId,
+  secureUrl: string,
+): Promise<void> => {
+  const upload = await Upload.findOne({
+    secureUrl,
+    relatedRequest: requestId,
+    owner: operatorId,
+  })
+    .select("_id")
+    .lean();
+
+  if (!upload) {
+    throw new ApiError(
+      400,
+      "Collection proof must be an upload owned by this operator and linked to this request",
+    );
+  }
+};
+
 export const recordCollectedWeights = async (
   requestId: Types.ObjectId,
   actorId: Types.ObjectId,
@@ -640,6 +684,9 @@ export const recordCollectedWeights = async (
   if (!request) throw new ApiError(404, "Collection request not found");
   if (actorRole === "OPERATOR") {
     if (!request.assignedOperator || String(request.assignedOperator) !== String(actorId)) throw new ApiError(404, "Assignment not found");
+    if (input.collectionProofImageUrl) {
+      await verifyOperatorProofUpload(requestId, actorId, input.collectionProofImageUrl);
+    }
   }
   if (!["SCHEDULED", "IN_PROGRESS", "COLLECTED"].includes(request.collectionStatus)) {
     throw new ApiError(409, `Collected weights can only be recorded for scheduled/in-progress/collected requests (current: ${request.collectionStatus})`);
@@ -666,14 +713,14 @@ export const recordCollectedWeights = async (
     await emitNotificationSafely({
       userId: request.customer as any,
       title: "Waste collected",
-      message: `Waste for collection request ${String(request._id)} has been collected.`,
+      message: `Waste for collection request ${formatRequestNumber(request._id)} has been collected.`,
       type: "WASTE_COLLECTED",
       relatedRequestId: request._id as any,
       dedupeKey: `collection-request:${String(request._id)}:collected:customer:${String(request.customer)}`,
     });
     await emitNotificationToAdminsSafely({
       title: "Waste collected",
-      message: `Collection request ${String(request._id)} was marked as collected.`,
+      message: `Collection request ${formatRequestNumber(request._id)} was marked as collected.`,
       type: "WASTE_COLLECTED",
       relatedRequestId: request._id as any,
       dedupeKeyBase: `collection-request:${String(request._id)}:collected`,
@@ -729,7 +776,7 @@ export const processCollectionItems = async (
     await emitNotificationSafely({
       userId: request.customer as any,
       title: "Recycling completed",
-      message: `Recycling/processing for collection request ${String(request._id)} has been completed.`,
+      message: `Recycling/processing for collection request ${formatRequestNumber(request._id)} has been completed.`,
       type: "RECYCLING_COMPLETED" as any,
       relatedRequestId: request._id as any,
       dedupeKey: `collection-request:${String(request._id)}:recycling-completed:customer:${String(request.customer)}`,
@@ -738,20 +785,10 @@ export const processCollectionItems = async (
   return getCollectionRequestByIdForAdmin(requestId);
 };
 
-export const calculateRequestFee = async (
-  requestId: Types.ObjectId,
-  adminId: Types.ObjectId,
-): Promise<AdminCollectionRequestDetail> => {
-  const request = await CollectionRequest.findById(requestId);
-  if (!request) throw new ApiError(404, "Collection request not found");
-  if (request.collectionStatus !== "COLLECTED" && request.collectionStatus !== "COMPLETED") {
-    throw new ApiError(409, `Fee can only be calculated after collection (current status: ${request.collectionStatus})`);
-  }
-  if (request.paymentStatus === "PAID" || request.paymentStatus === "PENDING") {
-    throw new ApiError(409, "Fee cannot be recalculated after payment has started or completed");
-  }
-  const paidPayment = await Payment.exists({ collectionRequest: requestId, paymentStatus: "SUCCEEDED" });
-  if (paidPayment) throw new ApiError(409, "Fee cannot be recalculated after payment has completed");
+const buildFinalFeeCalculation = async (
+  request: any,
+  calculatedBy: Types.ObjectId,
+) => {
   const items = ensureRequestItems(request);
   const categoryIds = [...new Set(items.map((it: any) => String(it.wasteCategory)))].map((id) => new Types.ObjectId(id));
   const categories = await WasteCategory.find({ _id: { $in: categoryIds } }).select("name pricePerUnit isActive").lean();
@@ -776,10 +813,89 @@ export const calculateRequestFee = async (
     lineItems.push({ wasteCategory: (item as any).wasteCategory, categoryName: (cat as any).name, unit: (item as any).unit, actualCollectedWeight: actual, pricePerUnit: price, lineTotal });
   }
   const totalAmount = Math.round(lineItems.reduce((s, li) => s + li.lineTotal, 0) * 100) / 100;
-  (request as any).feeCalculation = { calculatedAt: new Date(), calculatedBy: adminId as any, currency: "USD", totalAmount, lineItems, basis: "ACTUAL_COLLECTED_WEIGHT" };
-  (request as any).finalAmount = totalAmount;
+  return {
+    calculatedAt: new Date(),
+    calculatedBy: calculatedBy as any,
+    currency: "USD",
+    totalAmount,
+    lineItems,
+    basis: "ACTUAL_COLLECTED_WEIGHT" as const,
+  };
+};
+
+export const calculateRequestFee = async (
+  requestId: Types.ObjectId,
+  adminId: Types.ObjectId,
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (request.collectionStatus !== "COLLECTED" && request.collectionStatus !== "COMPLETED") {
+    throw new ApiError(409, `Fee can only be calculated after collection (current status: ${request.collectionStatus})`);
+  }
+  if (request.paymentStatus === "PAID" || request.paymentStatus === "PENDING") {
+    throw new ApiError(409, "Fee cannot be recalculated after payment has started or completed");
+  }
+  const paidPayment = await Payment.exists({ collectionRequest: requestId, paymentStatus: "SUCCEEDED" });
+  if (paidPayment) throw new ApiError(409, "Fee cannot be recalculated after payment has completed");
+  const feeCalculation = await buildFinalFeeCalculation(request, adminId);
+  (request as any).feeCalculation = feeCalculation;
+  (request as any).finalAmount = feeCalculation.totalAmount;
+  if (request.collectionStatus === "COLLECTED") {
+    request.collectionStatus = "AWAITING_PAYMENT" as any;
+  }
   request.markModified("feeCalculation");
   await request.save();
+
+  // Match the operator confirmation flow: customers must be notified when the
+  // final amount becomes payable. Dedupe keeps repeated calculations harmless.
+  if (request.collectionStatus === "AWAITING_PAYMENT") {
+    await emitNotificationSafely({
+      userId: request.customer as any,
+      title: "Payment required",
+      message: `Final fee for collection request ${formatRequestNumber(request._id)} is ready. Please complete payment.`,
+      type: "PAYMENT_PENDING",
+      relatedRequestId: request._id as any,
+      dedupeKey: `collection-request:${String(request._id)}:payment-pending:customer:${String(request.customer)}`,
+    });
+  }
+
+  return getCollectionRequestByIdForAdmin(requestId);
+};
+
+export const calculateAssignmentFee = async (
+  requestId: Types.ObjectId,
+  operatorId: Types.ObjectId,
+): Promise<AdminCollectionRequestDetail> => {
+  const request = await CollectionRequest.findById(requestId);
+  if (!request) throw new ApiError(404, "Collection request not found");
+  if (!request.assignedOperator || String(request.assignedOperator) !== String(operatorId)) {
+    throw new ApiError(404, "Assignment not found");
+  }
+  if (request.collectionStatus !== "COLLECTED") {
+    throw new ApiError(409, `Final fee can only be confirmed after collection (current status: ${request.collectionStatus})`);
+  }
+  if (request.paymentStatus === "PAID" || request.paymentStatus === "PENDING") {
+    throw new ApiError(409, "Final fee cannot be changed after payment has started or completed");
+  }
+  const paidPayment = await Payment.exists({ collectionRequest: requestId, paymentStatus: "SUCCEEDED" });
+  if (paidPayment) throw new ApiError(409, "Final fee cannot be changed after payment has completed");
+
+  const feeCalculation = await buildFinalFeeCalculation(request, operatorId);
+  (request as any).feeCalculation = feeCalculation;
+  (request as any).finalAmount = feeCalculation.totalAmount;
+  request.collectionStatus = "AWAITING_PAYMENT" as any;
+  request.markModified("feeCalculation");
+  await request.save();
+
+  await emitNotificationSafely({
+    userId: request.customer as any,
+    title: "Payment required",
+    message: `Final fee for collection request ${formatRequestNumber(request._id)} is ready. Please complete payment.`,
+    type: "PAYMENT_PENDING",
+    relatedRequestId: request._id as any,
+    dedupeKey: `collection-request:${String(request._id)}:payment-pending:customer:${String(request.customer)}`,
+  });
+
   return getCollectionRequestByIdForAdmin(requestId);
 };
 
@@ -809,7 +925,7 @@ export const completeCollectionRequest = async (
   await emitNotificationSafely({
     userId: request.customer as any,
     title: "Recycling completed",
-    message: `Recycling/processing for collection request ${String(request._id)} has been completed.`,
+    message: `Recycling/processing for collection request ${formatRequestNumber(request._id)} has been completed.`,
     type: "RECYCLING_COMPLETED" as any,
     relatedRequestId: request._id as any,
     dedupeKey: `collection-request:${String(request._id)}:recycling-completed:customer:${String(request.customer)}`,
@@ -888,10 +1004,12 @@ export const approveCollectionRequest = async (
 
   // Atomic conditional update prevents double-review/races and, when assigning,
   // makes approval+assignment a single DB operation (no partial state).
+  // Assignment keeps the request in APPROVED (the assignment-defined
+  // post-approval state); operators can start work from APPROVED as well.
   const update = operatorId
     ? {
         $set: {
-          collectionStatus: "ASSIGNED" as const,
+          collectionStatus: "APPROVED" as const,
           assignedOperator: operatorId,
           reviewedAt: now,
           reviewedBy: adminId,
@@ -924,7 +1042,7 @@ export const approveCollectionRequest = async (
   await emitNotificationSafely({
     userId: approvedRequest.customer as Types.ObjectId,
     title: "Collection request approved",
-    message: `Your collection request ${String(requestId)} was approved.`,
+    message: `Your collection request ${formatRequestNumber(requestId)} was approved.`,
     type: "REQUEST_APPROVED",
     relatedRequestId: requestId,
     dedupeKey: `collection-request:${String(requestId)}:approved:${String(approvedRequest.customer)}`,
@@ -934,7 +1052,7 @@ export const approveCollectionRequest = async (
     await emitNotificationSafely({
       userId: approvedRequest.assignedOperator as Types.ObjectId,
       title: "New collection assignment",
-      message: `You were assigned to collection request ${String(requestId)}.`,
+      message: `You were assigned to collection request ${formatRequestNumber(requestId)}.`,
       type: "OPERATOR_ASSIGNED",
       relatedRequestId: requestId,
       dedupeKey: `collection-request:${String(requestId)}:assigned:${String(approvedRequest.assignedOperator)}`,
@@ -973,7 +1091,7 @@ export const rejectCollectionRequest = async (
   await emitNotificationSafely({
     userId: rejectedRequest.customer as Types.ObjectId,
     title: "Collection request rejected",
-    message: `Your collection request ${String(requestId)} was rejected. Reason: ${input.reason.trim()}`,
+    message: `Your collection request ${formatRequestNumber(requestId)} was rejected. Reason: ${input.reason.trim()}`,
     type: "REQUEST_REJECTED",
     relatedRequestId: requestId,
     dedupeKey: `collection-request:${String(requestId)}:rejected:${String(rejectedRequest.customer)}`,

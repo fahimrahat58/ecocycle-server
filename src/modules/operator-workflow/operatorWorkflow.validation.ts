@@ -38,8 +38,13 @@ const collectionStatus = z.preprocess(
   z.enum([...COLLECTION_STATUSES]),
 );
 
-// Operators own physical pickup work. Scheduling/collection are operator actions;
-// processing/completion are controlled by admin/payment workflow rules.
+const assignmentSort = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
+  z.enum(["newest", "oldest"]).default("newest"),
+);
+
+// Operators own physical pickup work through COLLECTED. Final fee confirmation,
+// processing, and completion use dedicated operator endpoints with workflow guards.
 export const OPERATOR_UPDATABLE_STATUSES = ["SCHEDULED", "IN_PROGRESS", "COLLECTED"] as const;
 
 const operatorUpdatableStatus = z.preprocess(
@@ -78,6 +83,8 @@ export const listMyAssignmentsQuerySchema = z
     page,
     limit,
     status: collectionStatus.optional(),
+    search: search.optional(),
+    sort: assignmentSort.optional(),
   })
   .strict();
 
