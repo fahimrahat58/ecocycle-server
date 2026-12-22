@@ -49,8 +49,7 @@ type CustomerSummarySource = Pick<IUser, "name"> & {
 };
 
 const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "APPROVED"];
-// Admin approval now assigns an operator while keeping the request APPROVED,
-// so reassignment must accept APPROVED as well as ASSIGNED/IN_PROGRESS.
+// Reassignment is allowed before collection starts.
 const REASSIGNABLE_STATUSES: readonly CollectionStatus[] = [
   "APPROVED",
   "ASSIGNED",

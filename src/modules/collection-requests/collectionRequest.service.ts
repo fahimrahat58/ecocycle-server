@@ -906,16 +906,18 @@ export const completeCollectionRequest = async (
   const request = await CollectionRequest.findById(requestId);
   if (!request) throw new ApiError(404, "Collection request not found");
   if (request.collectionStatus === "COMPLETED") return getCollectionRequestByIdForAdmin(requestId);
-  // Allow completion after payment (or when no fee/payment required) once processing is done.
+  // Completion requires collected work, processed categories, and verified
+  // payment whenever a fee exists (never trust frontend state).
   if (!["COLLECTED", "PAID", "AWAITING_PAYMENT"].includes(request.collectionStatus)) {
     throw new ApiError(409, `Request cannot be completed in status ${request.collectionStatus}`);
-  }
-  if ((request.finalAmount ?? 0) > 0 && request.paymentStatus !== "PAID" && request.collectionStatus !== "COLLECTED") {
-    throw new ApiError(409, "Payment must be completed before this request can be completed");
   }
   const items = ensureRequestItems(request);
   const allProcessed = items.length > 0 && items.every((it: any) => it.processingStatus === "PROCESSED");
   if (!allProcessed) throw new ApiError(409, "All request categories must be processed before completion");
+  const hasFee = (request.finalAmount ?? 0) > 0 || (request as any).feeCalculation?.totalAmount > 0;
+  if (hasFee && request.paymentStatus !== "PAID") {
+    throw new ApiError(409, "Verified payment is required before this request can be completed");
+  }
   request.collectionStatus = "COMPLETED" as any;
   (request as any).reviewedAt = (request as any).reviewedAt ?? new Date();
   (request as any).reviewedBy = (request as any).reviewedBy ?? (adminId as any);
@@ -1004,12 +1006,12 @@ export const approveCollectionRequest = async (
 
   // Atomic conditional update prevents double-review/races and, when assigning,
   // makes approval+assignment a single DB operation (no partial state).
-  // Assignment keeps the request in APPROVED (the assignment-defined
-  // post-approval state); operators can start work from APPROVED as well.
+  // Approve without assignment => APPROVED. Approve + assign => ASSIGNED,
+  // consistent with the dedicated assign endpoint and admin/operator UIs.
   const update = operatorId
     ? {
         $set: {
-          collectionStatus: "APPROVED" as const,
+          collectionStatus: "ASSIGNED" as const,
           assignedOperator: operatorId,
           reviewedAt: now,
           reviewedBy: adminId,

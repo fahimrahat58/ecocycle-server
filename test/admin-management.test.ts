@@ -295,3 +295,184 @@ test("payment monitoring is read-only (no status mutation endpoint)", async () =
   assert.ok(p);
   assert.equal(p.paymentStatus, "SUCCEEDED");
 });
+
+
+test("admin analytics endpoint returns required dashboard metrics", async () => {
+  const res = await api<any>("GET", "/api/admin/analytics", adminToken);
+  assert.equal(res.status, 200);
+  const d = dataOf(res.body);
+  assert.equal(typeof d.summary.totalCustomers, "number");
+  assert.equal(typeof d.summary.totalRequests, "number");
+  assert.equal(typeof d.summary.pendingRequests, "number");
+  assert.equal(typeof d.summary.scheduledRequests, "number");
+  assert.equal(typeof d.summary.completedRequests, "number");
+  assert.equal(typeof d.summary.totalWasteCollected, "number");
+  assert.equal(typeof d.summary.totalRecycledWaste, "number");
+  assert.equal(typeof d.summary.totalNonRecyclableWaste, "number");
+  assert.equal(typeof d.summary.totalRevenue, "number");
+  assert.ok(Array.isArray(d.monthlyRequests));
+  assert.ok(Array.isArray(d.monthlyRevenue));
+  assert.ok(Array.isArray(d.categoryBreakdown));
+  assert.ok(Array.isArray(d.statusBreakdown));
+  assert.ok(Array.isArray(d.paymentBreakdown));
+  const totalCategoryCount = d.categoryBreakdown.reduce((sum: number, x: any) => sum + (x.requestCount || 0), 0);
+  assert.ok(totalCategoryCount >= 1);
+});
+
+test("legacy final-amount endpoint calculates fee server-side and ignores client amount", async () => {
+  const pricedCategory = await models.WasteCategory.create({
+    name: `Priced admin cat ${suffix}`,
+    slug: `priced-admin-cat-${suffix}`,
+    description: "Priced category",
+    acceptedWaste: ["plastic"],
+    imageUrl: "https://example.com/priced.jpg",
+    isActive: true,
+    pricePerUnit: 12.5,
+  });
+  const req = await models.CollectionRequest.create({
+    customer: customer._id,
+    wasteCategory: pricedCategory._id,
+    items: [{ wasteCategory: pricedCategory._id, quantity: 2, unit: "kg", estimatedPricePerUnit: 12.5, actualCollectedWeight: 3, processingStatus: "NOT_PROCESSED" }],
+    wasteDetails: "Collected plastic for fee calc",
+    quantity: 2,
+    unit: "kg",
+    pickupAddress: "1 Fee Street",
+    preferredPickupDate: new Date(Date.now() + 86400000),
+    preferredPickupTime: "11:00",
+    collectionStatus: "COLLECTED",
+    paymentStatus: "UNPAID",
+    finalAmount: null,
+  });
+
+  // send bogus client amount; server must ignore it
+  const res = await api<any>("PATCH", `/api/admin/collection-requests/${String(req._id)}/final-amount`, adminToken, { finalAmount: 999999 });
+  assert.equal(res.status, 200);
+  const d = dataOf(res.body);
+  assert.equal(d.finalAmount, 37.5); // 3 * 12.5
+  assert.equal(d.collectionStatus, "AWAITING_PAYMENT");
+  assert.equal(d.paymentStatus, "UNPAID");
+  assert.equal(d.feeCalculation?.basis, "ACTUAL_COLLECTED_WEIGHT");
+  assert.equal(d.feeCalculation?.totalAmount, 37.5);
+  assert.equal(d.feeCalculation?.lineItems?.[0]?.actualCollectedWeight, 3);
+  assert.equal(d.feeCalculation?.lineItems?.[0]?.pricePerUnit, 12.5);
+
+  const saved = await models.CollectionRequest.findById(req._id).lean();
+  assert.equal(saved?.finalAmount, 37.5);
+  assert.equal(saved?.paymentStatus, "UNPAID");
+});
+
+test("operator delete endpoint is safe and deactivates instead of hard-deleting", async () => {
+  const deletable = await models.User.create({
+    name: "Delete Me Operator",
+    email: `delete-op-${suffix}@example.com`,
+    emailVerified: true,
+    role: "OPERATOR",
+    isActive: true,
+  });
+  const delRes = await api<any>("DELETE", `/api/admin/operators/${String(deletable._id)}`, adminToken);
+  assert.equal(delRes.status, 200);
+  const delData = dataOf(delRes.body);
+  assert.equal(delData.action, "deactivated");
+  assert.equal(String(delData.operatorId), String(deletable._id));
+  const stillThere = await models.User.findById(deletable._id).lean();
+  assert.ok(stillThere, "operator record should remain for safe deactivation");
+  assert.equal((stillThere as any).isActive, false);
+
+  // operator with assignment history is also deactivated (and never hard-deleted)
+  const referenced = await models.User.create({
+    name: "Referenced Operator",
+    email: `ref-op-${suffix}@example.com`,
+    emailVerified: true,
+    role: "OPERATOR",
+    isActive: true,
+  });
+  await models.CollectionRequest.create({
+    customer: customer._id,
+    wasteCategory: category._id,
+    wasteDetails: "Reference request",
+    quantity: 1,
+    unit: "kg",
+    pickupAddress: "Ref Street",
+    preferredPickupDate: new Date(Date.now() + 86400000),
+    preferredPickupTime: "09:00",
+    collectionStatus: "ASSIGNED",
+    paymentStatus: "UNPAID",
+    assignedOperator: referenced._id,
+  });
+  const refRes = await api<any>("DELETE", `/api/admin/operators/${String(referenced._id)}`, adminToken);
+  assert.equal(refRes.status, 200);
+  const refData = dataOf(refRes.body);
+  assert.equal(refData.action, "deactivated");
+  assert.ok(refData.referenceCount >= 1);
+  const refStillThere = await models.User.findById(referenced._id).lean();
+  assert.ok(refStillThere);
+  assert.equal((refStillThere as any).isActive, false);
+});
+
+test("category delete deactivates when referenced by request items (nested reference)", async () => {
+  const catPrimary = await models.WasteCategory.create({
+    name: `Primary cat ${suffix}`,
+    slug: `primary-cat-${suffix}`,
+    description: "Primary",
+    acceptedWaste: ["paper"],
+    imageUrl: "https://example.com/primary.jpg",
+    isActive: true,
+  });
+  const catNested = await models.WasteCategory.create({
+    name: `Nested cat ${suffix}`,
+    slug: `nested-cat-${suffix}`,
+    description: "Nested only",
+    acceptedWaste: ["glass"],
+    imageUrl: "https://example.com/nested.jpg",
+    isActive: true,
+  });
+  await models.CollectionRequest.create({
+    customer: customer._id,
+    wasteCategory: catPrimary._id,
+    items: [
+      { wasteCategory: catPrimary._id, quantity: 1, unit: "kg", processingStatus: "NOT_PROCESSED" },
+      { wasteCategory: catNested._id, quantity: 2, unit: "kg", processingStatus: "NOT_PROCESSED" },
+    ],
+    wasteDetails: "Multi item request",
+    quantity: 3,
+    unit: "kg",
+    pickupAddress: "Nested Street",
+    preferredPickupDate: new Date(Date.now() + 86400000),
+    preferredPickupTime: "12:00",
+    collectionStatus: "PENDING",
+    paymentStatus: "UNPAID",
+  });
+
+  const del = await api<any>("DELETE", `/api/admin/categories/${String(catNested._id)}`, adminToken);
+  assert.equal(del.status, 200);
+  const body = del.body as any;
+  assert.equal(body?.data?.action ?? body?.action, "deactivated");
+  const nested = await models.WasteCategory.findById(catNested._id).lean();
+  assert.ok(nested);
+  assert.equal((nested as any).isActive, false);
+});
+
+test("service area create/list supports cityOrDistrict and validates input", async () => {
+  const create = await api<any>("POST", "/api/admin/service-areas", adminToken, {
+    name: `Dhaka North ${suffix}`,
+    cityOrDistrict: "Dhaka",
+    description: "North zone",
+    isActive: true,
+  });
+  assert.equal(create.status, 201);
+  const created = dataOf(create.body);
+  assert.equal(created.name, `Dhaka North ${suffix}`);
+  assert.equal(created.cityOrDistrict, "Dhaka");
+
+  const list = await api<any>("GET", "/api/admin/service-areas?search=Dhaka%20North", adminToken);
+  assert.equal(list.status, 200);
+  const found = (dataOf(list.body).serviceAreas as any[]).find((s) => s.id === created.id);
+  assert.ok(found);
+  assert.equal(found.cityOrDistrict, "Dhaka");
+
+  const bad = await api<any>("POST", "/api/admin/service-areas", adminToken, {
+    name: `Bad Area ${suffix}`,
+    cityOrDistrict: 123,
+  });
+  assert.equal(bad.status, 400);
+});
