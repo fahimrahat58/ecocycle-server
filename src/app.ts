@@ -50,25 +50,28 @@ const isAllowedOrigin = (origin: string): boolean => {
   }
 };
 
-app.use(
-  cors({
-    origin(origin, callback) {
-      // Allow server-to-server requests without an Origin header.
-      if (!origin) {
-        callback(null, true);
-        return;
-      }
+const corsOptions: cors.CorsOptions = {
+  origin(origin, callback) {
+    // Allow server-to-server requests without an Origin header.
+    if (!origin) {
+      callback(null, true);
+      return;
+    }
 
-      if (isAllowedOrigin(origin)) {
-        callback(null, true);
-        return;
-      }
+    if (isAllowedOrigin(origin)) {
+      callback(null, true);
+      return;
+    }
 
-      callback(null, false);
-    },
-    credentials: true,
-  }),
-);
+    callback(null, false);
+  },
+  credentials: true,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"],
+  optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
 
 // Ensure MongoDB is connected before handling any route,
 // including Stripe webhooks.
