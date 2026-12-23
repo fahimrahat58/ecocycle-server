@@ -1,0 +1,15 @@
+﻿import mongoose from "mongoose";
+await mongoose.connect(process.env.MONGODB_URI,{dbName:"ecocycle"});
+const db=mongoose.connection.db;
+const reqIds = ["6b2b173d0bc0355cf2f1d310","6b2b173a0bc0355cf2f1d30b","6b2b17390bc0355cf2f1d308"].map(id=>new mongoose.Types.ObjectId(id));
+const catIds = ["6b2b173c0bc0355cf2f1d30e"].map(id=>new mongoose.Types.ObjectId(id));
+const areaIds = ["6b2b17390bc0355cf2f1d307","6b2b173c0bc0355cf2f1d30f"].map(id=>new mongoose.Types.ObjectId(id));
+const out = {};
+out.payments = (await db.collection('payments').deleteMany({collectionRequest: {$in:reqIds}})).deletedCount;
+out.notifications = (await db.collection('notifications').deleteMany({relatedRequest: {$in:reqIds}})).deletedCount;
+out.uploads = (await db.collection('uploads').deleteMany({relatedRequest: {$in:reqIds}})).deletedCount;
+out.requests = (await db.collection('collectionrequests').deleteMany({_id: {$in:reqIds}, additionalNotes:"E2E runtime test request - safe to delete"})).deletedCount;
+out.categories = (await db.collection('wastecategories').deleteMany({_id: {$in:catIds}, name:/^E2E Temp Category/})).deletedCount;
+out.serviceAreas = (await db.collection('serviceareas').deleteMany({_id: {$in:areaIds}, name:/^E2E Temp Area/})).deletedCount;
+console.log(JSON.stringify(out));
+await mongoose.disconnect();
