@@ -13,6 +13,7 @@ import {
   type QuantityUnit,
   type RequestPaymentStatus,
 } from "../../models/index.js";
+import { stripeCurrency } from "../../config/stripe.js";
 import { ApiError } from "../../utils/api-error.js";
 import { formatRequestNumber } from "../../utils/request-display.js";
 import { escapeRegex, toObjectId } from "../../utils/validation.js";
@@ -31,7 +32,15 @@ type CategorySummarySource = Pick<IWasteCategory, "name" | "slug" | "imageUrl" |
   _id: Types.ObjectId;
 };
 
-const CANCELLABLE_STATUSES: readonly CollectionStatus[] = ["PENDING"];
+// Assignment: customers may cancel only while REQUESTED, APPROVED, or SCHEDULED.
+// PENDING/ASSIGNED are this codebase's pre-collection aliases for REQUESTED/APPROVED.
+const CANCELLABLE_STATUSES: readonly CollectionStatus[] = [
+  "PENDING",
+  "REQUESTED",
+  "APPROVED",
+  "ASSIGNED",
+  "SCHEDULED",
+];
 const REVIEWABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "REQUESTED"];
 
 export interface CategorySummary {
@@ -816,7 +825,7 @@ const buildFinalFeeCalculation = async (
   return {
     calculatedAt: new Date(),
     calculatedBy: calculatedBy as any,
-    currency: "USD",
+    currency: stripeCurrency,
     totalAmount,
     lineItems,
     basis: "ACTUAL_COLLECTED_WEIGHT" as const,

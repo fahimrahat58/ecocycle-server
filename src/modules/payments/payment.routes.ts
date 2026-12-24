@@ -1,5 +1,6 @@
 ﻿import express, { Router } from "express";
 import { authenticate } from "../../middlewares/auth.middleware.js";
+import { createRateLimiter } from "../../middlewares/rateLimit.middleware.js";
 import { authorize } from "../../middlewares/role.middleware.js";
 import * as paymentController from "./payment.controller.js";
 
@@ -18,7 +19,16 @@ adminPaymentsReadRouter.get("/:id", paymentController.getPaymentByIdForAdmin);
 
 const customerPaymentRouter = Router();
 
-customerPaymentRouter.use(authenticate, authorize("CUSTOMER"));
+customerPaymentRouter.use(
+  authenticate,
+  authorize("CUSTOMER"),
+  createRateLimiter({
+    scope: "checkout",
+    windowMs: 15 * 60_000,
+    max: 10,
+    methods: ["POST"],
+  }),
+);
 customerPaymentRouter.post("/:id/pay", paymentController.createCheckoutSession);
 
 const stripeWebhookRouter = Router();

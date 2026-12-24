@@ -2,6 +2,7 @@ import type { ErrorRequestHandler, Response } from "express";
 import mongoose from "mongoose";
 import { ZodError } from "zod";
 import { ApiError } from "../utils/api-error.js";
+import { redactLogValue } from "../utils/logRedaction.js";
 import { isDuplicateKeyError } from "../utils/mongo-error.js";
 
 const sendFailure = (
@@ -53,14 +54,7 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   }
 
   const isProduction = process.env.NODE_ENV === "production";
-  console.error(
-    "Unhandled API error:",
-    isProduction
-      ? error instanceof Error
-        ? error.message
-        : "Unknown error"
-      : error,
-  );
+  console.error("Unhandled API error:", redactLogValue(error, isProduction));
 
   sendFailure(res, 500, "Internal server error");
 };

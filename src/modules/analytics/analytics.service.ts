@@ -80,6 +80,7 @@ export interface AdminAnalyticsData {
   statusBreakdown: StatusCount[];
   monthlyRequests: MonthCount[];
   monthlyRevenue: MonthAmount[];
+  monthlyWasteCollected: MonthAmount[];
   categoryBreakdown: Array<{
     categoryId: string;
     categoryName: string;
@@ -209,6 +210,26 @@ const buildMonthlyRevenue = (payments: AnalyticPayment[]): MonthAmount[] => {
     const key = payment.createdAt.toISOString().slice(0, 7);
     if (amounts.has(key)) {
       amounts.set(key, (amounts.get(key) ?? 0) + finiteNumber(payment.amount));
+    }
+  }
+
+  return keys.map((month) => ({ month, amount: amounts.get(month) ?? 0 }));
+};
+
+const buildMonthlyWasteCollected = (
+  requests: AnalyticRequest[],
+): MonthAmount[] => {
+  const keys = lastSixMonthKeys();
+  const amounts = new Map<string, number>(keys.map((key) => [key, 0]));
+
+  for (const request of requests) {
+    if (!(request.createdAt instanceof Date) || Number.isNaN(request.createdAt.getTime())) continue;
+    const key = request.createdAt.toISOString().slice(0, 7);
+    if (!amounts.has(key)) continue;
+
+    const items = Array.isArray(request.items) ? request.items : [];
+    for (const item of items) {
+      amounts.set(key, (amounts.get(key) ?? 0) + finiteNumber(item?.actualCollectedWeight));
     }
   }
 
@@ -348,6 +369,7 @@ export const getAdminAnalytics = async (): Promise<AdminAnalyticsData> => {
     statusBreakdown: buildStatusBreakdown(requests),
     monthlyRequests: buildMonthlyCounts(requests.map((request) => request.createdAt)),
     monthlyRevenue: buildMonthlyRevenue(payments),
+    monthlyWasteCollected: buildMonthlyWasteCollected(requests),
     categoryBreakdown: topFive(accumulators).map((accumulator) => ({
       categoryId: accumulator.categoryId,
       categoryName: categoryName(categories, accumulator.categoryId),

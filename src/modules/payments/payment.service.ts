@@ -1,4 +1,4 @@
-import type { Types } from "mongoose";
+import { isValidObjectId, type Types } from "mongoose";
 import type Stripe from "stripe";
 import {
   clientUrl,
@@ -56,9 +56,14 @@ const FAILURE_EVENT_TYPES = [
   "checkout.session.async_payment_failed",
 ] as const;
 
+const REFUND_EVENT_TYPES = ["charge.refunded"] as const;
+const CHARGEBACK_EVENT_TYPES = ["charge.dispute.created"] as const;
+
 const HANDLED_EVENT_TYPES: readonly string[] = [
   ...SUCCESS_EVENT_TYPES,
   ...FAILURE_EVENT_TYPES,
+  ...REFUND_EVENT_TYPES,
+  ...CHARGEBACK_EVENT_TYPES,
 ];
 
 export interface CheckoutSessionResult {
@@ -275,6 +280,7 @@ export const createCheckoutSession = async (
   }
 
   let sessionId: string | null = null;
+  let requestLocked = false;
 
   try {
     const session = await stripe.checkout.sessions.create(
@@ -295,6 +301,16 @@ export const createCheckoutSession = async (
           collectionRequestId: String(request._id),
           customerId: String(customerId),
           paymentId: String(payment._id),
+        },
+        // Propagated to the PaymentIntent and its Charge so refund/dispute
+        // webhooks can be matched to our payment record even without a
+        // Checkout Session reference.
+        payment_intent_data: {
+          metadata: {
+            collectionRequestId: String(request._id),
+            customerId: String(customerId),
+            paymentId: String(payment._id),
+          },
         },
         success_url: buildRedirectUrl("/payment/success", true),
         cancel_url: buildRedirectUrl("/payment/cancel"),
@@ -338,6 +354,8 @@ export const createCheckoutSession = async (
       throw new ApiError(409, "Payment state changed while starting checkout");
     }
 
+    requestLocked = true;
+
     return {
       collectionRequestId: String(request._id),
       paymentId: String(updatedPayment._id),
@@ -347,18 +365,31 @@ export const createCheckoutSession = async (
       paymentStatus: updatedPayment.paymentStatus,
     };
   } catch (error) {
-    if (sessionId) {
-      await stripe.checkout.sessions.expire(sessionId).catch(() => undefined);
-    }
+    // A fast Stripe webhook may have already marked this payment SUCCEEDED
+    // before the request lock completed. Never expire or roll back a paid
+    // session, and never clear a lock owned by another checkout attempt.
+    const currentPayment = await Payment.findById(payment._id)
+      .select("paymentStatus")
+      .lean()
+      .catch(() => null);
 
-    await Payment.updateOne(
-      { _id: payment._id, paymentStatus: "PENDING" },
-      { $set: { paymentStatus: "FAILED" } },
-    ).catch(() => undefined);
-    await CollectionRequest.updateOne(
-      { _id: requestId, paymentStatus: "PENDING" },
-      { $set: { paymentStatus: "UNPAID", collectionStatus: "AWAITING_PAYMENT" } },
-    ).catch(() => undefined);
+    if (currentPayment?.paymentStatus === "PENDING") {
+      if (sessionId) {
+        await stripe.checkout.sessions.expire(sessionId).catch(() => undefined);
+      }
+
+      await Payment.updateOne(
+        { _id: payment._id, paymentStatus: "PENDING" },
+        { $set: { paymentStatus: "FAILED" } },
+      ).catch(() => undefined);
+
+      if (requestLocked) {
+        await CollectionRequest.updateOne(
+          { _id: requestId, paymentStatus: "PENDING" },
+          { $set: { paymentStatus: "UNPAID", collectionStatus: "AWAITING_PAYMENT" } },
+        ).catch(() => undefined);
+      }
+    }
 
     throw error;
   }
@@ -502,7 +533,141 @@ const markPaymentProcessing = async (
   );
 };
 
+const markPaymentRefunded = async (
+  payment: StoredPayment,
+  reason: "REFUND" | "CHARGEBACK",
+): Promise<void> => {
+  const updated = await Payment.findOneAndUpdate(
+    { _id: payment._id, paymentStatus: "SUCCEEDED" },
+    {
+      $set: {
+        paymentStatus: "REFUNDED",
+        refundReason: reason,
+        refundedAt: new Date(),
+      },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+
+  if (!updated) return;
+
+  // Revenue aggregations count only SUCCEEDED payments, so flipping the
+  // payment status reverses revenue without deleting the transaction record.
+  // Do not reopen the request for a new checkout (important for chargebacks);
+  // only clear the stale PAID request payment status.
+  await CollectionRequest.updateOne(
+    { _id: payment.collectionRequest, paymentStatus: "PAID" },
+    { $set: { paymentStatus: "UNPAID" } },
+  );
+
+  const message =
+    reason === "CHARGEBACK"
+      ? `A chargeback was recorded for collection request ${String(payment.collectionRequest)}.`
+      : `Payment for collection request ${String(payment.collectionRequest)} was refunded.`;
+  await emitNotificationSafely({
+    userId: payment.customer as Types.ObjectId,
+    title: reason === "CHARGEBACK" ? "Payment disputed" : "Payment refunded",
+    message,
+    type: "PAYMENT_REFUNDED",
+    relatedRequestId: payment.collectionRequest as Types.ObjectId,
+    dedupeKey: `payment:${String(payment._id)}:${reason.toLowerCase()}:customer:${String(payment.customer)}`,
+  });
+  await emitNotificationToAdminsSafely({
+    title: reason === "CHARGEBACK" ? "Payment disputed" : "Payment refunded",
+    message,
+    type: "PAYMENT_REFUNDED",
+    relatedRequestId: payment.collectionRequest as Types.ObjectId,
+    dedupeKeyBase: `payment:${String(payment._id)}:${reason.toLowerCase()}`,
+  });
+};
+
+const findPaymentForRefundEvent = async (
+  paymentIntentId: string | null,
+  metadata: Record<string, unknown>,
+  currency: string,
+): Promise<StoredPayment | null> => {
+  const or: Record<string, unknown>[] = [];
+  if (paymentIntentId) or.push({ stripePaymentIntentId: paymentIntentId });
+  if (typeof metadata.paymentId === "string" && isValidObjectId(metadata.paymentId)) {
+    or.push({ _id: metadata.paymentId });
+  }
+  if (or.length === 0) {
+    throw new ApiError(400, "Stripe refund event has no matching payment reference");
+  }
+
+  const payment = await Payment.findOne({ $or: or });
+  if (!payment) {
+    throw new ApiError(400, "Unknown Stripe payment for refund event");
+  }
+
+  if (
+    payment.currency !== currency.toUpperCase() ||
+    (payment.stripePaymentIntentId &&
+      paymentIntentId &&
+      payment.stripePaymentIntentId !== paymentIntentId) ||
+    (typeof metadata.customerId === "string" &&
+      metadata.customerId !== String(payment.customer)) ||
+    (typeof metadata.collectionRequestId === "string" &&
+      metadata.collectionRequestId !== String(payment.collectionRequest))
+  ) {
+    throw new ApiError(400, "Stripe refund details do not match the payment");
+  }
+
+  return payment;
+};
+
+const processRefundOrChargebackEvent = async (
+  event: Stripe.Event,
+): Promise<void> => {
+  const isChargeback = CHARGEBACK_EVENT_TYPES.includes(
+    event.type as (typeof CHARGEBACK_EVENT_TYPES)[number],
+  );
+  const object = event.data.object as
+    | Stripe.Charge
+    | Stripe.Dispute;
+
+  if (!object || (isChargeback ? object.object !== "dispute" : object.object !== "charge")) {
+    throw new ApiError(400, "Unsupported Stripe event payload");
+  }
+
+  const paymentIntentId =
+    typeof object.payment_intent === "string"
+      ? object.payment_intent
+      : object.payment_intent?.id ?? null;
+  const payment = await findPaymentForRefundEvent(
+    paymentIntentId,
+    (object.metadata ?? {}) as Record<string, unknown>,
+    object.currency,
+  );
+
+  if (!payment || payment.paymentStatus === "REFUNDED") return;
+  if (payment.paymentStatus !== "SUCCEEDED") return;
+
+  const expectedMinorUnits = toStripeMinorUnits(payment.amount, payment.currency);
+  const reversedMinorUnits = isChargeback
+    ? (object as Stripe.Dispute).amount
+    : (object as Stripe.Charge).amount_refunded;
+  const isFullReversal =
+    typeof reversedMinorUnits === "number" && reversedMinorUnits >= expectedMinorUnits;
+
+  // Partial refunds/disputes are intentionally not marked REFUNDED, because the
+  // model has no partial-refund ledger and claiming a full reversal would be false.
+  if (!isFullReversal || (!isChargeback && !(object as Stripe.Charge).refunded)) {
+    return;
+  }
+
+  await markPaymentRefunded(payment, isChargeback ? "CHARGEBACK" : "REFUND");
+};
+
 const processStripeEvent = async (event: Stripe.Event): Promise<void> => {
+  if (
+    REFUND_EVENT_TYPES.includes(event.type as (typeof REFUND_EVENT_TYPES)[number]) ||
+    CHARGEBACK_EVENT_TYPES.includes(event.type as (typeof CHARGEBACK_EVENT_TYPES)[number])
+  ) {
+    await processRefundOrChargebackEvent(event);
+    return;
+  }
+
   const session = event.data.object as Stripe.Checkout.Session;
 
   if (!session || session.object !== "checkout.session") {

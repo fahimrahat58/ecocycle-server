@@ -21,6 +21,8 @@ export interface IPayment {
   stripeCheckoutSessionId?: string | null;
   stripePaymentIntentId?: string | null;
   paymentStatus: PaymentStatus;
+  refundReason?: "REFUND" | "CHARGEBACK" | null;
+  refundedAt?: Date | null;
   paidAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -71,6 +73,15 @@ const paymentSchema = new Schema<IPayment>(
       default: "PENDING",
     },
     paidAt: {
+      type: Date,
+      default: null,
+    },
+    refundReason: {
+      type: String,
+      enum: ["REFUND", "CHARGEBACK"],
+      default: null,
+    },
+    refundedAt: {
       type: Date,
       default: null,
     },

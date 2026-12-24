@@ -1,13 +1,17 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import morgan from "morgan";
 import connectDatabase from "./config/database.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
+import { createRequestLogger } from "./middlewares/requestLogger.middleware.js";
 import { stripeWebhookRouter } from "./modules/payments/payment.routes.js";
 import apiRouter from "./routes/index.js";
 
 const app = express();
+
+// Behind Vercel's single reverse proxy, req.ip uses the rightmost proxy-set
+// X-Forwarded-For entry rather than a client-spoofed value.
+app.set("trust proxy", 1);
 
 app.use(helmet());
 
@@ -28,6 +32,9 @@ const allowedOrigins = Array.from(
     [
       process.env.CLIENT_URL,
       process.env.BETTER_AUTH_URL,
+      // Explicit production frontend origin (avoids a wildcard *.vercel.app
+      // bypass where any attacker-owned Vercel deployment could be reflected).
+      "https://ecocycle-client-jet.vercel.app",
       "http://localhost:3000",
       "http://localhost:3001",
       "http://127.0.0.1:3000",
@@ -38,17 +45,8 @@ const allowedOrigins = Array.from(
   ),
 );
 
-const isAllowedOrigin = (origin: string): boolean => {
-  if (allowedOrigins.includes(origin)) return true;
-
-  try {
-    const url = new URL(origin);
-
-    return url.protocol === "https:" && url.hostname.endsWith(".vercel.app");
-  } catch {
-    return false;
-  }
-};
+const isAllowedOrigin = (origin: string): boolean =>
+  allowedOrigins.includes(origin);
 
 const corsOptions: cors.CorsOptions = {
   origin(origin, callback) {
@@ -90,7 +88,7 @@ app.use("/api/webhooks/stripe", stripeWebhookRouter);
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
-app.use(morgan("dev"));
+app.use(createRequestLogger());
 
 app.use("/api", apiRouter);
 

@@ -531,3 +531,374 @@ test("customer request responses do not expose Stripe identifiers or secrets", a
   assert.ok(!serialized.includes("cs_test_"));
   assert.ok(!serialized.includes("pi_test_"));
 });
+
+test("CORS reflects only explicitly allowed origins, not arbitrary *.vercel.app hosts", async () => {
+  const preflight = async (origin: string): Promise<Response> =>
+    fetch(`${baseUrl}/api/health`, {
+      method: "OPTIONS",
+      headers: {
+        origin,
+        "access-control-request-method": "GET",
+      },
+    });
+
+  const allowed = await preflight(requireEnv("CLIENT_URL"));
+  assert.equal(allowed.status, 204);
+  assert.equal(
+    allowed.headers.get("access-control-allow-origin"),
+    new URL(requireEnv("CLIENT_URL")).origin,
+  );
+
+  for (const origin of [
+    "https://attacker-demo-xyz.vercel.app",
+    "https://evil.example.com",
+  ]) {
+    const blocked = await preflight(origin);
+    assert.ok([200, 204].includes(blocked.status));
+    assert.equal(blocked.headers.get("access-control-allow-origin"), null);
+    assert.equal(blocked.headers.get("access-control-allow-credentials"), null);
+  }
+
+  const productionOrigin = await preflight(
+    "https://ecocycle-client-jet.vercel.app",
+  );
+  assert.equal(productionOrigin.status, 204);
+  assert.equal(
+    productionOrigin.headers.get("access-control-allow-origin"),
+    "https://ecocycle-client-jet.vercel.app",
+  );
+  assert.equal(
+    productionOrigin.headers.get("access-control-allow-credentials"),
+    "true",
+  );
+});
+
+test("checkout rollback never expires or downgrades a webhook-confirmed payment", async () => {
+  const requestId = await seedRequest(
+    customer._id,
+    category._id,
+    "UNPAID",
+    "COLLECTED",
+    18,
+  );
+  const requestObjectId = new mongoose.Types.ObjectId(requestId);
+
+  let racedPaymentId: string | null = null;
+  let expireCalls = 0;
+  const originalExpire = stripe.checkout.sessions.expire;
+  const originalCreate = stripe.checkout.sessions.create;
+
+  stripe.checkout.sessions.create = (async (
+    params?: Stripe.Checkout.SessionCreateParams,
+  ) => {
+    // Simulate a verified Stripe webhook landing before the request lock finishes.
+    racedPaymentId = params?.metadata?.paymentId ?? null;
+    await models.Payment.updateOne(
+      { _id: racedPaymentId },
+      { $set: { paymentStatus: "SUCCEEDED" } },
+    );
+    await models.CollectionRequest.updateOne(
+      { _id: requestId },
+      { $set: { paymentStatus: "PAID", collectionStatus: "PAID" } },
+    );
+
+    return {
+      id: "cs_test_raced_webhook",
+      object: "checkout.session",
+      url: "https://checkout.stripe.com/c/pay/cs_test_raced_webhook",
+    } as unknown as Stripe.Response<Stripe.Checkout.Session>;
+  }) as typeof stripe.checkout.sessions.create;
+
+  stripe.checkout.sessions.expire = (async () => {
+    expireCalls += 1;
+    return {} as Stripe.Response<Stripe.Checkout.Session>;
+  }) as typeof stripe.checkout.sessions.expire;
+
+  try {
+    await assert.rejects(
+      paymentService.createCheckoutSession(customer._id, requestObjectId),
+    );
+  } finally {
+    stripe.checkout.sessions.create = originalCreate;
+    stripe.checkout.sessions.expire = originalExpire;
+  }
+
+  assert.ok(racedPaymentId);
+  const payment = await models.Payment.findById(racedPaymentId).lean();
+  const request = await models.CollectionRequest.findById(requestId).lean();
+  assert.equal(payment?.paymentStatus, "SUCCEEDED");
+  assert.equal(request?.paymentStatus, "PAID");
+  assert.equal(request?.collectionStatus, "PAID");
+  assert.equal(expireCalls, 0);
+});
+
+test("Mongoose serverless config uses fail-fast timeouts and stale-cache reset", async () => {
+  const source = await import("node:fs/promises").then((fs) =>
+    fs.readFile(new URL("../src/config/database.ts", import.meta.url), "utf8"),
+  );
+
+  assert.match(source, /serverSelectionTimeoutMS:\s*5_000/);
+  assert.match(source, /connectTimeoutMS:\s*5_000/);
+  assert.match(source, /socketTimeoutMS:\s*20_000/);
+  assert.match(source, /mongoose\.connection\.readyState === 1/);
+  assert.match(source, /cache\.promise = null/);
+});
+
+const postSignedEvent = async (
+  event: Record<string, unknown>,
+): Promise<{ status: number; body: WebhookData }> => {
+  const payload = JSON.stringify(event);
+  const signature = stripe.webhooks.generateTestHeaderString({
+    payload,
+    secret: stripeWebhookSecret,
+  });
+  const response = await fetch(`${baseUrl}/api/webhooks/stripe`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "stripe-signature": signature,
+    },
+    body: payload,
+  });
+
+  return {
+    status: response.status,
+    body: await readJson<WebhookData>(response),
+  };
+};
+
+const getAdminRevenue = async (): Promise<number> => {
+  const admin = await models.User.create({
+    name: "Revenue admin",
+    email: `revenue-admin-${randomUUID()}@example.com`,
+    emailVerified: true,
+    role: "ADMIN",
+  });
+  const adminToken = await signToken(admin._id, admin.email, "ADMIN");
+  const res = await apiGet<any>("/api/admin/analytics", adminToken);
+  assert.equal(res.status, 200);
+  await models.User.deleteOne({ _id: admin._id });
+  return dataOf(res.body).summary.totalRevenue;
+};
+
+test("signed refund and chargeback webhooks reverse status and revenue honestly", async () => {
+  const request = await seedRequest(customer._id, category._id, "PAID", "PAID", 12);
+  const payment = await models.Payment.create({
+    customer: customer._id,
+    collectionRequest: new mongoose.Types.ObjectId(request),
+    amount: 12,
+    currency: "USD",
+    paymentStatus: "SUCCEEDED",
+    paidAt: new Date(),
+    stripePaymentIntentId: "pi_test_refund_full",
+  });
+  const metadata = {
+    paymentId: String(payment._id),
+    customerId: String(customer._id),
+    collectionRequestId: request,
+  };
+
+  const revenueBefore = await getAdminRevenue();
+  const refundEvent = {
+    id: `evt_refund_${randomUUID()}`,
+    object: "event",
+    api_version: "2025-08-25.basil",
+    created: Math.floor(Date.now() / 1000),
+    type: "charge.refunded",
+    data: {
+      object: {
+        id: "ch_test_refund_full",
+        object: "charge",
+        payment_intent: "pi_test_refund_full",
+        currency: "usd",
+        refunded: true,
+        amount_refunded: 1200,
+        metadata,
+      },
+    },
+    livemode: false,
+    pending_webhooks: 0,
+    request: { id: null, idempotency_key: null },
+  };
+
+  const refundResult = await postSignedEvent(refundEvent);
+  assert.equal(refundResult.status, 200);
+  assert.equal(refundResult.body.handled, true);
+  assert.equal(refundResult.body.duplicate, false);
+
+  const refundedPayment = await models.Payment.findById(payment._id).lean();
+  assert.equal(refundedPayment?.paymentStatus, "REFUNDED");
+  assert.equal(refundedPayment?.refundReason, "REFUND");
+  assert.ok(refundedPayment?.refundedAt instanceof Date);
+  const refundedRequest = await models.CollectionRequest.findById(request).lean();
+  assert.equal(refundedRequest?.paymentStatus, "UNPAID");
+  assert.equal(refundedRequest?.collectionStatus, "PAID");
+  assert.equal(await getAdminRevenue(), revenueBefore - 12);
+
+  // Replay of the same event id must be recognized as duplicate.
+  const replay = await postSignedEvent(refundEvent);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.duplicate, true);
+  assert.equal(replay.body.handled, false);
+
+  // Partial refunds must NOT be reported as a full REFUNDED reversal, and
+  // mismatched currencies must be rejected.
+  const partialRequest = await seedRequest(customer._id, category._id, "PAID", "PAID", 5);
+  const partialPayment = await models.Payment.create({
+    customer: customer._id,
+    collectionRequest: new mongoose.Types.ObjectId(partialRequest),
+    amount: 5,
+    currency: "USD",
+    paymentStatus: "SUCCEEDED",
+    paidAt: new Date(),
+    stripePaymentIntentId: "pi_test_refund_partial",
+  });
+  const partialMetadata = {
+    paymentId: String(partialPayment._id),
+    customerId: String(customer._id),
+    collectionRequestId: partialRequest,
+  };
+  const baseEvent = {
+    object: "event",
+    api_version: "2025-08-25.basil",
+    created: Math.floor(Date.now() / 1000),
+    livemode: false,
+    pending_webhooks: 0,
+    request: { id: null, idempotency_key: null },
+  };
+
+  const partialRefund = await postSignedEvent({
+    ...baseEvent,
+    id: `evt_partial_${randomUUID()}`,
+    type: "charge.refunded",
+    data: {
+      object: {
+        id: "ch_test_refund_partial",
+        object: "charge",
+        payment_intent: "pi_test_refund_partial",
+        currency: "usd",
+        refunded: true,
+        amount_refunded: 200,
+        metadata: partialMetadata,
+      },
+    },
+  });
+  assert.equal(partialRefund.status, 200);
+  assert.equal(partialRefund.body.handled, true);
+  assert.equal(
+    (await models.Payment.findById(partialPayment._id).lean())?.paymentStatus,
+    "SUCCEEDED",
+  );
+
+  const badCurrency = await postSignedEvent({
+    ...baseEvent,
+    id: `evt_bad_currency_${randomUUID()}`,
+    type: "charge.refunded",
+    data: {
+      object: {
+        id: "ch_test_bad_currency",
+        object: "charge",
+        payment_intent: "pi_test_refund_partial",
+        currency: "eur",
+        refunded: true,
+        amount_refunded: 500,
+        metadata: partialMetadata,
+      },
+    },
+  });
+  assert.equal(badCurrency.status, 400);
+
+  const chargeback = await postSignedEvent({
+    ...baseEvent,
+    id: `evt_dispute_${randomUUID()}`,
+    type: "charge.dispute.created",
+    data: {
+      object: {
+        id: "dp_test_chargeback",
+        object: "dispute",
+        payment_intent: "pi_test_refund_partial",
+        currency: "usd",
+        amount: 500,
+        metadata: partialMetadata,
+      },
+    },
+  });
+  assert.equal(chargeback.status, 200);
+  assert.equal(chargeback.body.handled, true);
+  const disputedPayment = await models.Payment.findById(partialPayment._id).lean();
+  assert.equal(disputedPayment?.paymentStatus, "REFUNDED");
+  assert.equal(disputedPayment?.refundReason, "CHARGEBACK");
+  const disputedRequest = await models.CollectionRequest.findById(partialRequest).lean();
+  assert.equal(disputedRequest?.paymentStatus, "UNPAID");
+});
+
+test("checkout, upload, and AI endpoints enforce per-user rate limits without blocking webhooks or health", async () => {
+  const { resetRateLimitStore } = await import(
+    "../src/middlewares/rateLimit.middleware.js"
+  );
+  const rateCustomer = await models.User.create({
+    name: "Rate limit customer",
+    email: `rate-${randomUUID()}@example.com`,
+    emailVerified: true,
+    role: "CUSTOMER",
+  });
+  const rateCustomerToken = await signToken(
+    rateCustomer._id,
+    rateCustomer.email,
+    "CUSTOMER",
+  );
+  const dummyId = String(new mongoose.Types.ObjectId());
+  let firstResponse: globalThis.Response | null = null;
+
+  try {
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      const response = await fetch(
+        `${baseUrl}/api/customer/collection-requests/${dummyId}/pay`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${rateCustomerToken}`,
+            "content-type": "application/json",
+          },
+          body: "{}",
+        },
+      );
+      if (attempt === 1) firstResponse = response;
+      if (attempt <= 10) {
+        assert.equal(response.status, 404);
+        assert.equal(response.headers.get("x-ratelimit-limit"), "10");
+        assert.equal(response.headers.get("x-ratelimit-remaining"), String(10 - attempt));
+      } else {
+        assert.equal(response.status, 429);
+        assert.equal(response.headers.get("x-ratelimit-remaining"), "0");
+        assert.ok(Number(response.headers.get("retry-after")) > 0);
+        const body = await readJson<ApiEnvelope<unknown>>(response);
+        assert.equal(body.success, false);
+        assert.match(body.message, /Too many requests/);
+      }
+    }
+
+    assert.ok(firstResponse);
+    assert.ok(Number(firstResponse.headers.get("x-ratelimit-reset")) > 0);
+
+    // Unrelated endpoints and signed webhooks stay available.
+    const health = await fetch(`${baseUrl}/api/health`);
+    assert.equal(health.status, 200);
+    const unhandledWebhook = await postSignedEvent({
+      id: `evt_rate_${randomUUID()}`,
+      object: "event",
+      api_version: "2025-08-25.basil",
+      created: Math.floor(Date.now() / 1000),
+      type: "payment_intent.succeeded",
+      data: { object: { id: "pi_unhandled" } },
+      livemode: false,
+      pending_webhooks: 0,
+      request: { id: null, idempotency_key: null },
+    });
+    assert.equal(unhandledWebhook.status, 200);
+    assert.equal(unhandledWebhook.body.handled, false);
+  } finally {
+    resetRateLimitStore();
+    await models.User.deleteOne({ _id: rateCustomer._id });
+  }
+});

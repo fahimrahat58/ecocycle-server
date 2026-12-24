@@ -12,6 +12,7 @@ import {
   type UserRole,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
+import { formatRequestNumber } from "../../utils/request-display.js";
 import {
   buildPagination,
   loadCategorySummaries,
@@ -37,13 +38,19 @@ export interface CustomerProfile {
 
 export interface CustomerPaymentListItem {
   id: string;
+  // Public, non-secret reference derived from our own record (never a Stripe ID).
+  transactionId: string;
+  paymentMethod: string;
   amount: number;
   currency: string;
   paymentStatus: PaymentStatus;
+  refundReason?: "REFUND" | "CHARGEBACK" | null;
+  refundedAt?: Date | null;
   paidAt: Date | null;
   createdAt: Date;
   collectionRequest: {
     id: string;
+    requestNumber?: string | null;
     collectionStatus: string | null;
     finalAmount: number | null;
     wasteCategoryName: string | null;
@@ -91,6 +98,8 @@ type PopulatedPayment = {
   amount: number;
   currency: string;
   paymentStatus: PaymentStatus;
+  refundReason?: "REFUND" | "CHARGEBACK" | null;
+  refundedAt?: Date | null;
   paidAt?: Date | null;
   createdAt: Date;
   collectionRequest: PopulatedRequest | null;
@@ -196,7 +205,7 @@ export const listCustomerPayments = async (
   const skip = (query.page - 1) * query.limit;
   const [payments, total] = await Promise.all([
     Payment.find(filter)
-      .select("amount currency paymentStatus paidAt createdAt collectionRequest")
+      .select("amount currency paymentStatus refundReason refundedAt paidAt createdAt collectionRequest")
       .populate(
         "collectionRequest",
         "collectionStatus finalAmount wasteCategory pickupAddress",
@@ -216,14 +225,19 @@ export const listCustomerPayments = async (
   return {
     payments: payments.map((payment) => ({
       id: String(payment._id),
+      transactionId: `ECO-${String(payment._id).slice(-8).toUpperCase()}`,
+      paymentMethod: "Stripe Checkout",
       amount: payment.amount,
       currency: payment.currency,
       paymentStatus: payment.paymentStatus,
+      refundReason: payment.refundReason ?? null,
+      refundedAt: payment.refundedAt ?? null,
       paidAt: payment.paidAt ?? null,
       createdAt: payment.createdAt,
       collectionRequest: payment.collectionRequest
         ? {
             id: String(payment.collectionRequest._id),
+            requestNumber: formatRequestNumber(payment.collectionRequest._id),
             collectionStatus: payment.collectionRequest.collectionStatus ?? null,
             finalAmount: payment.collectionRequest.finalAmount ?? null,
             wasteCategoryName: payment.collectionRequest.wasteCategory

@@ -227,19 +227,24 @@ const uploadToCloudinary = async (
 
 const destroyOnCloudinary = async (
   config: CloudinaryConfig,
+  folder: string,
   publicId: string,
+  resourceType: "image" | "raw",
 ): Promise<void> => {
+  // Cloudinary stores uploads under "<folder>/<public_id>" and exposes
+  // destroy under resource-specific endpoints (not /auto/destroy).
+  const fullPublicId = folder ? `${folder}/${publicId}` : publicId;
   const timestamp = Math.floor(Date.now() / 1000);
   const form = new FormData();
 
   form.append("api_key", config.apiKey);
   form.append("timestamp", String(timestamp));
-  form.append("public_id", publicId);
-  form.append("signature", sign(publicId, timestamp, config.apiSecret));
+  form.append("public_id", fullPublicId);
+  form.append("signature", sign(fullPublicId, timestamp, config.apiSecret));
 
   try {
     const response = await fetch(
-      `https://api.cloudinary.com/v1_1/${config.cloudName}/auto/destroy`,
+      `https://api.cloudinary.com/v1_1/${config.cloudName}/${resourceType}/destroy`,
       {
         method: "POST",
         body: form,
@@ -356,7 +361,12 @@ export const deleteUpload = async (
   }
 
   if (config) {
-    await destroyOnCloudinary(config, upload.publicId);
+    await destroyOnCloudinary(
+      config,
+      upload.folder,
+      upload.publicId,
+      upload.mimeType === "application/pdf" ? "raw" : "image",
+    );
   }
 
   await Upload.deleteOne({ _id: id });

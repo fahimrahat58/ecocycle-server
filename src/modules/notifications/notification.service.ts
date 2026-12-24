@@ -1,5 +1,6 @@
 import type { Types } from "mongoose";
 import { Notification, User, type NotificationType } from "../../models/index.js";
+import { redactSensitiveText } from "../../utils/logRedaction.js";
 import { isDuplicateKeyError } from "../../utils/mongo-error.js";
 
 export interface EmitNotificationInput {
@@ -26,7 +27,10 @@ export const emitNotificationSafely = async (input: EmitNotificationInput): Prom
   } catch (error) {
     // Retries may hit the dedupe unique index; treat as benign.
     if (isDuplicateKeyError(error)) return;
-    console.warn("Notification emission failed:", error instanceof Error ? error.message : "unknown error");
+    console.warn(
+      "Notification emission failed:",
+      redactSensitiveText(error instanceof Error ? error.message : "unknown error"),
+    );
   }
 };
 
@@ -45,6 +49,9 @@ export const emitNotificationToAdminsSafely = async (
       ),
     );
   } catch (error) {
-    console.warn("Admin notification emission failed:", error instanceof Error ? error.message : "unknown error");
+    console.warn(
+      "Admin notification emission failed:",
+      redactSensitiveText(error instanceof Error ? error.message : "unknown error"),
+    );
   }
 };

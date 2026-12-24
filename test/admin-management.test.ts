@@ -41,6 +41,7 @@ const authUrl = process.env.BETTER_AUTH_URL;
 
 const { default: app } = await import("../src/app.js");
 const models = await import("../src/models/index.js");
+const { stripeCurrency } = await import("../src/config/stripe.js");
 
 const testDbName = `ecocycle_admin_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
 await mongoose.connect(requireEnv("MONGODB_URI"), { dbName: testDbName });
@@ -312,6 +313,8 @@ test("admin analytics endpoint returns required dashboard metrics", async () => 
   assert.equal(typeof d.summary.totalRevenue, "number");
   assert.ok(Array.isArray(d.monthlyRequests));
   assert.ok(Array.isArray(d.monthlyRevenue));
+  assert.ok(Array.isArray(d.monthlyWasteCollected));
+  assert.equal(d.monthlyWasteCollected.length, d.monthlyRequests.length);
   assert.ok(Array.isArray(d.categoryBreakdown));
   assert.ok(Array.isArray(d.statusBreakdown));
   assert.ok(Array.isArray(d.paymentBreakdown));
@@ -352,6 +355,7 @@ test("legacy final-amount endpoint calculates fee server-side and ignores client
   assert.equal(d.collectionStatus, "AWAITING_PAYMENT");
   assert.equal(d.paymentStatus, "UNPAID");
   assert.equal(d.feeCalculation?.basis, "ACTUAL_COLLECTED_WEIGHT");
+  assert.equal(d.feeCalculation?.currency, stripeCurrency);
   assert.equal(d.feeCalculation?.totalAmount, 37.5);
   assert.equal(d.feeCalculation?.lineItems?.[0]?.actualCollectedWeight, 3);
   assert.equal(d.feeCalculation?.lineItems?.[0]?.pricePerUnit, 12.5);

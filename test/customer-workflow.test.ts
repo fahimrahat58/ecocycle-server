@@ -165,3 +165,134 @@ test("customer profile update only mutates safe fields and validates image owner
   assert.equal(withImage.status, 200);
   assert.equal(dataOf(withImage.body).image, upload.secureUrl);
 });
+
+test("customer can cancel only pre-collection requests (REQUESTED/APPROVED/SCHEDULED)", async () => {
+  const allowedStatuses = ["PENDING", "REQUESTED", "APPROVED", "ASSIGNED", "SCHEDULED"] as const;
+  for (const status of allowedStatuses) {
+    const created = await models.CollectionRequest.create({
+      customer: customer._id,
+      wasteCategory: categoryA._id,
+      wasteDetails: `Cancel test ${status}`,
+      quantity: 1,
+      unit: "kg",
+      pickupAddress: "7 Cancel Avenue",
+      preferredPickupDate: new Date(Date.now() + 86_400_000),
+      preferredPickupTime: "09:00",
+      collectionStatus: status,
+      paymentStatus: "UNPAID",
+    });
+    const res = await api<any>("POST", `/api/customer/collection-requests/${String(created._id)}/cancel`, customerToken, {});
+    assert.equal(res.status, 200, `expected ${status} to be cancellable`);
+    assert.equal(dataOf(res.body).collectionStatus, "CANCELLED");
+  }
+
+  const blockedStatuses = ["IN_PROGRESS", "COLLECTED", "AWAITING_PAYMENT", "PAID", "COMPLETED", "CANCELLED", "REJECTED"] as const;
+  for (const status of blockedStatuses) {
+    const created = await models.CollectionRequest.create({
+      customer: customer._id,
+      wasteCategory: categoryA._id,
+      wasteDetails: `Blocked cancel test ${status}`,
+      quantity: 1,
+      unit: "kg",
+      pickupAddress: "8 Blocked Avenue",
+      preferredPickupDate: new Date(Date.now() + 86_400_000),
+      preferredPickupTime: "09:00",
+      collectionStatus: status,
+      paymentStatus: status === "PAID" || status === "COMPLETED" ? "PAID" : "UNPAID",
+    });
+    const res = await api<any>("POST", `/api/customer/collection-requests/${String(created._id)}/cancel`, customerToken, {});
+    assert.equal(res.status, 409, `expected ${status} to block cancellation`);
+    const current = await models.CollectionRequest.findById(created._id).lean();
+    assert.equal(current?.collectionStatus, status);
+  }
+});
+
+test("customer payment history exposes safe transaction reference, method, request number, and refund fields without Stripe IDs", async () => {
+  const request = await models.CollectionRequest.create({
+    customer: customer._id,
+    wasteCategory: categoryA._id,
+    wasteDetails: "Payment history test",
+    quantity: 2,
+    unit: "kg",
+    pickupAddress: "20 History Street",
+    preferredPickupDate: new Date(Date.now() + 86_400_000),
+    preferredPickupTime: "10:00",
+    collectionStatus: "PAID",
+    paymentStatus: "PAID",
+    finalAmount: 5,
+  });
+  await models.Payment.create({
+    customer: customer._id,
+    collectionRequest: request._id,
+    amount: 5,
+    currency: "USD",
+    paymentStatus: "SUCCEEDED",
+    paidAt: new Date(),
+    stripeCheckoutSessionId: "cs_test_history_1",
+    stripePaymentIntentId: "pi_test_history_1",
+  });
+
+  const res = await api<any>("GET", "/api/customer/payments?page=1&limit=10", customerToken);
+  assert.equal(res.status, 200);
+  const serialized = JSON.stringify(res.body);
+  assert.ok(!serialized.includes("stripeCheckoutSessionId"));
+  assert.ok(!serialized.includes("stripePaymentIntentId"));
+  assert.ok(!serialized.includes("cs_test_history_1"));
+  assert.ok(!serialized.includes("pi_test_history_1"));
+  const payment = dataOf(res.body).payments.find((p: any) => p.collectionRequest?.id === String(request._id));
+  assert.ok(payment);
+  assert.equal(payment.collectionRequest.requestNumber, `#${String(request._id).slice(-8).toUpperCase()}`);
+  assert.match(payment.transactionId, /^ECO-[A-F0-9]{8}$/);
+  assert.equal(payment.paymentMethod, "Stripe Checkout");
+  assert.equal(payment.paymentStatus, "SUCCEEDED");
+});
+
+test("deleting an upload calls the correct Cloudinary resource destroy endpoint with the folder-prefixed public id", async () => {
+  const cloudName = requireEnv("CLOUDINARY_CLOUD_NAME");
+  const realFetch = globalThis.fetch;
+  const destroyCalls: Array<{ url: string; publicId: string | null }> = [];
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === "string" ? input : String(input?.url ?? "");
+    if (url.includes("api.cloudinary.com") && url.includes("/destroy")) {
+      const body = init?.body as FormData;
+      destroyCalls.push({ url, publicId: String(body.get("public_id") ?? "") });
+      return new Response(JSON.stringify({ result: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    for (const [mimeType, expectedResource] of [
+      ["image/png", "image"],
+      ["application/pdf", "raw"],
+    ] as const) {
+      const publicId = `upload-delete-${randomUUID()}`;
+      const folder = "ecocycle/customer";
+      const upload = await models.Upload.create({
+        owner: customer._id,
+        publicId,
+        folder,
+        secureUrl: `https://res.cloudinary.com/${cloudName}/${expectedResource}/upload/v1/${folder}/${publicId}.bin`,
+        originalName: `test.${mimeType === "application/pdf" ? "pdf" : "png"}`,
+        mimeType,
+        bytes: 10,
+      });
+      const res = await api<any>("DELETE", `/api/uploads/${String(upload._id)}`, customerToken);
+      assert.equal(res.status, 200);
+      assert.equal(
+        (await models.Upload.findById(upload._id).lean())?.publicId,
+        undefined,
+      );
+      assert.equal(
+        destroyCalls.at(-1)?.url,
+        `https://api.cloudinary.com/v1_1/${cloudName}/${expectedResource}/destroy`,
+      );
+      assert.equal(destroyCalls.at(-1)?.publicId, `${folder}/${publicId}`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

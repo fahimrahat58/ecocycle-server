@@ -23,14 +23,29 @@ const connectDatabase = async (): Promise<typeof mongoose> => {
     throw new Error("MONGODB_URI is missing");
   }
 
-  if (cache.conn) {
+  // A cached Mongoose instance can outlive a dropped serverless connection.
+  // Reconnect whenever the underlying connection is no longer ready.
+  if (cache.conn && mongoose.connection.readyState === 1) {
     return cache.conn;
+  }
+
+  if (mongoose.connection.readyState !== 1) {
+    cache.conn = null;
+    cache.promise = null;
   }
 
   if (!cache.promise) {
     cache.promise = mongoose.connect(mongoUri, {
       dbName: "ecocycle",
       bufferCommands: false,
+      // Fail fast on serverless cold starts instead of hanging until the
+      // default 30s server-selection timeout exceeds the function deadline.
+      serverSelectionTimeoutMS: 5_000,
+      connectTimeoutMS: 5_000,
+      socketTimeoutMS: 20_000,
+      maxPoolSize: 10,
+      minPoolSize: 0,
+      maxIdleTimeMS: 30_000,
     });
   }
 
