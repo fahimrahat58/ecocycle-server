@@ -37,6 +37,9 @@ const models = await import("../src/models/index.js");
 
 const testDbName = `ecocycle_customers_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
 await mongoose.connect(requireEnv("MONGODB_URI"), { dbName: testDbName });
+// Await Mongoose index creation up front so background autoIndex never races
+// fixture inserts or teardown dropDatabase().
+await models.Payment.init();
 const apiServer = app.listen(0, "127.0.0.1");
 await once(apiServer, "listening");
 const address = apiServer.address();
@@ -44,10 +47,32 @@ if (!address || typeof address === "string") throw new Error("Unable to start AP
 const baseUrl = `http://127.0.0.1:${address.port}`;
 
 after(async () => {
-  await new Promise<void>((resolve, reject) => apiServer.close((e) => (e ? reject(e) : resolve())));
-  await mongoose.connection.dropDatabase();
-  await mongoose.disconnect();
-  await new Promise<void>((resolve, reject) => jwksServer.close((e) => (e ? reject(e) : resolve())));
+  // Run every cleanup step even if one fails, and surface any failure afterwards
+  // so cleanup errors are never silently swallowed.
+  const cleanupErrors: unknown[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => apiServer.close((e) => (e ? reject(e) : resolve())));
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
+    await mongoose.connection.dropDatabase();
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
+    await mongoose.disconnect();
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  try {
+    await new Promise<void>((resolve, reject) => jwksServer.close((e) => (e ? reject(e) : resolve())));
+  } catch (error) {
+    cleanupErrors.push(error);
+  }
+  if (cleanupErrors.length > 0) {
+    throw cleanupErrors[0];
+  }
 });
 
 const signToken = async (id: Types.ObjectId, email: string, role: string): Promise<string> =>
@@ -93,7 +118,7 @@ const reqA1 = await models.CollectionRequest.create({
 await models.CollectionRequest.create({
   ...reqFields, customer: customerA._id, pickupAddress: "2 Test Road", collectionStatus: "REQUESTED",
 });
-await models.CollectionRequest.create({
+const reqBApproved = await models.CollectionRequest.create({
   ...reqFields, customer: customerB._id, pickupAddress: "3 Test Road", collectionStatus: "APPROVED",
 });
 await models.Payment.create({
@@ -102,14 +127,12 @@ await models.Payment.create({
 await models.Payment.create({
   collectionRequest: reqA1._id, customer: customerA._id, amount: 99, currency: "USD", paymentStatus: "FAILED",
 });
-// Payments for the payments-sort assertions live on their own request so the
-// one-active-payment-per-request unique index is never violated.
+// Payments for the payments-sort assertions live on customerB's requests so
+// every request has at most one payment covered by the production
+// "one active payment per request" unique index (which stays enabled).
 const payRequest = await models.CollectionRequest.create({
   ...reqFields, customer: customerB._id, pickupAddress: "4 Test Road", collectionStatus: "AWAITING_PAYMENT",
 });
-// These rows are intentional fixtures that violate the production "one active
-// payment per request" index, so bypass index creation for the whole model.
-await models.Payment.collection.dropIndex("uniq_active_payment_per_collection_request").catch(() => undefined);
 
 test("admin customers endpoints require ADMIN role", async () => {
   assert.equal((await api("GET", "/api/admin/customers")).status, 401);
@@ -229,14 +252,17 @@ test("admin customers detail returns a single customer and 404 for non-customers
 
 const payCustomer = customerB._id;
 await models.Payment.deleteMany({ customer: payCustomer });
-const mkPayment = (amount: number, status: "PENDING" | "SUCCEEDED" | "FAILED", offsetMs: number) =>
+const mkPayment = (collectionRequestId: Types.ObjectId, amount: number, status: "PENDING" | "SUCCEEDED" | "FAILED", offsetMs: number) =>
   models.Payment.create({
-    collectionRequest: payRequest._id, customer: payCustomer, amount, currency: "USD", paymentStatus: status,
+    collectionRequest: collectionRequestId, customer: payCustomer, amount, currency: "USD", paymentStatus: status,
     createdAt: new Date(base + offsetMs),
   });
-await mkPayment(30, "SUCCEEDED", -30_000);
-await mkPayment(10, "PENDING", -10_000);
-await mkPayment(20, "FAILED", -20_000);
+// SUCCEEDED and FAILED share payRequest (only SUCCEEDED is in the partial unique
+// index); PENDING uses the distinct reqBApproved request so no two covered
+// payments share a collectionRequest. All creates are explicitly awaited.
+await mkPayment(payRequest._id, 30, "SUCCEEDED", -30_000);
+await mkPayment(reqBApproved._id, 10, "PENDING", -10_000);
+await mkPayment(payRequest._id, 20, "FAILED", -20_000);
 
 test("admin payments list supports sorting and rejects unknown sort values", async () => {
   const baseQuery = `/api/admin/payments?search=${encodeURIComponent(String(payCustomer))}`;

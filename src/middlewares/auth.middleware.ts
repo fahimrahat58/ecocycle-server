@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { USER_ROLES, User, type UserRole } from "../models/user.model.js";
 
 export interface AuthUser {
   id: string;
@@ -50,6 +51,52 @@ const isJwksUnavailable = (error: unknown, code: string): boolean => {
   return error instanceof TypeError;
 };
 
+const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
+
+interface AuthoritativeUser {
+  id: string;
+  role: UserRole;
+  isActive: boolean;
+}
+
+/**
+ * Re-validate the token's subject against the database on every request so
+ * that deleted accounts, deactivated accounts and revoked privileges (role
+ * changes) take effect immediately instead of waiting for the JWT to expire.
+ * Returns null when the user no longer exists. Database failures are thrown
+ * so the caller can fail closed (503) instead of allowing the request.
+ */
+const loadAuthoritativeUser = async (userId: string): Promise<AuthoritativeUser | null> => {
+  if (!OBJECT_ID_PATTERN.test(userId)) return null;
+
+  const user = await User.findById(userId)
+    .select("role isActive")
+    .lean<{ _id: unknown; role?: unknown; isActive?: unknown } | null>();
+
+  if (!user) return null;
+
+  const role = typeof user.role === "string" && (USER_ROLES as readonly string[]).includes(user.role)
+    ? (user.role as UserRole)
+    : "CUSTOMER";
+
+  return {
+    id: String(user._id),
+    role,
+    // Missing isActive is treated as active (pre-Phase-7.4 users); only an
+    // explicit false marks the account as suspended/deactivated.
+    isActive: user.isActive !== false,
+  };
+};
+
+const sendAuthFailure = (
+  res: Response,
+  status: number,
+  code: string,
+  message: string,
+): void => {
+  res.status(status).json({ success: false, code, message });
+};
+
 export const authenticate = async (
   req: Request,
   res: Response,
@@ -97,10 +144,39 @@ export const authenticate = async (
       return;
     }
 
+    let authoritativeUser: AuthoritativeUser | null;
+    try {
+      authoritativeUser = await loadAuthoritativeUser(payload.sub);
+    } catch {
+      // Database outage must fail closed: never treat an unverifiable user
+      // as authenticated, and never surface this as a 401 (which would make
+      // the client throw away a still-valid session).
+      sendAuthFailure(
+        res,
+        503,
+        "AUTH_UNAVAILABLE",
+        "Authentication service temporarily unavailable",
+      );
+      return;
+    }
+
+    if (!authoritativeUser) {
+      sendAuthFailure(res, 401, "TOKEN_INVALID", "Invalid or expired token");
+      return;
+    }
+
+    if (!authoritativeUser.isActive) {
+      sendAuthFailure(res, 403, "ACCOUNT_DISABLED", "Account is inactive");
+      return;
+    }
+
+    // The current database role is authoritative. A stale token that still
+    // claims a revoked privilege keeps the claim in `tokenRole` but cannot
+    // pass `authorize(...)`, which reads `req.user.role`.
     req.user = {
-      id: payload.sub,
+      id: authoritativeUser.id,
       email: payload.email,
-      role: payload.role,
+      role: authoritativeUser.role,
     };
 
     next();

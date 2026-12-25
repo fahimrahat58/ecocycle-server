@@ -7,14 +7,20 @@ import {
   buildPagination,
   type PaginationMetadata,
 } from "../collection-requests/collectionRequest.service.js";
-import type {
-  CreateUploadInput,
-  ListUploadsQuery,
+import {
+  MAX_UPLOAD_BYTES,
+  type CreateUploadInput,
+  type ListUploadsQuery,
 } from "./uploads.validation.js";
-
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
 const KNOWN_ROLES = ["ADMIN", "OPERATOR", "CUSTOMER"];
+
+const ALLOWED_EXTENSIONS_BY_MIME: Record<string, readonly string[]> = {
+  "image/jpeg": [".jpg", ".jpeg"],
+  "image/png": [".png"],
+  "image/webp": [".webp"],
+  "application/pdf": [".pdf"],
+};
 
 interface UploadActor {
   id: string;
@@ -71,7 +77,79 @@ const getCloudinaryConfig = (): CloudinaryConfig => {
     );
   }
 
+  // Cloudinary cloud names are DNS-safe slugs; API keys are numeric strings
+  // and API secrets are alphanumeric tokens. Validating the shape prevents
+  // path/URL injection into the Cloudinary endpoint if env vars are malformed.
+  if (
+    !/^[a-z0-9][a-z0-9-]{1,62}$/i.test(cloudName) ||
+    !/^\d{6,25}$/.test(apiKey) ||
+    !/^[A-Za-z0-9_-]{10,64}$/.test(apiSecret)
+  ) {
+    throw new ApiError(
+      503,
+      "Uploads are not configured correctly. Please contact support.",
+    );
+  }
+
   return { cloudName, apiKey, apiSecret };
+};
+
+const validateFileNameAndType = (
+  fileName: string,
+  mimeType: string,
+): void => {
+  if (
+    /[\\/\u0000-\u001f]/.test(fileName) ||
+    fileName === "." ||
+    fileName === ".."
+  ) {
+    throw new ApiError(400, "File name is invalid");
+  }
+
+  const dotIndex = fileName.lastIndexOf(".");
+  const extension = dotIndex >= 0 ? fileName.slice(dotIndex).toLowerCase() : "";
+  const allowedExtensions = ALLOWED_EXTENSIONS_BY_MIME[mimeType];
+
+  if (!allowedExtensions || !allowedExtensions.includes(extension)) {
+    throw new ApiError(
+      400,
+      "File extension does not match an allowed file type",
+    );
+  }
+};
+
+const hasExpectedSignature = (buffer: Buffer, mimeType: string): boolean => {
+  switch (mimeType) {
+    case "image/jpeg":
+      return (
+        buffer.length >= 3 &&
+        buffer[0] === 0xff &&
+        buffer[1] === 0xd8 &&
+        buffer[2] === 0xff
+      );
+    case "image/png":
+      return (
+        buffer.length >= 8 &&
+        buffer[0] === 0x89 &&
+        buffer[1] === 0x50 &&
+        buffer[2] === 0x4e &&
+        buffer[3] === 0x47 &&
+        buffer[4] === 0x0d &&
+        buffer[5] === 0x0a &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0x0a
+      );
+    case "image/webp":
+      return (
+        buffer.length >= 12 &&
+        buffer.toString("ascii", 0, 4) === "RIFF" &&
+        buffer.toString("ascii", 8, 12) === "WEBP"
+      );
+    case "application/pdf":
+      return buffer.length >= 5 && buffer.toString("latin1", 0, 5) === "%PDF-";
+    default:
+      return false;
+  }
 };
 
 const sign = (
@@ -274,6 +352,18 @@ export const createUpload = async (
   actor: UploadActor,
   body: CreateUploadInput,
 ): Promise<UploadResponse> => {
+  validateFileNameAndType(body.fileName, body.mimeType);
+  const buffer = decodeBase64(body.contentBase64);
+
+  // Verify the actual file signature matches the declared MIME type so
+  // renamed scripts/executables/polyglots cannot be uploaded as images/PDFs.
+  if (!hasExpectedSignature(buffer, body.mimeType)) {
+    throw new ApiError(
+      400,
+      "File content does not match the declared file type",
+    );
+  }
+
   const config = getCloudinaryConfig();
   const ownerId = toObjectId(actor.id, "user id");
   const relatedRequestId = body.relatedRequestId
@@ -283,8 +373,6 @@ export const createUpload = async (
   if (relatedRequestId) {
     await verifyRequestAccess(relatedRequestId, actor);
   }
-
-  const buffer = decodeBase64(body.contentBase64);
   const folder = `ecocycle/${normalizeRole(actor.role)}`;
   const publicId = randomUUID();
   const secureUrl = await uploadToCloudinary(config, {

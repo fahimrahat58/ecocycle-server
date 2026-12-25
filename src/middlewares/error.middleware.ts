@@ -40,6 +40,19 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     return;
   }
 
+  // body-parser body size limit errors are flagged `entity.too.large` (413)
+  // with a PayloadTooLargeError (not a SyntaxError). Map them explicitly so
+  // oversized requests receive 413 instead of falling through to a 500.
+  const bodyParserCandidate = error as BodyParserError | null;
+  if (
+    bodyParserCandidate &&
+    typeof bodyParserCandidate === "object" &&
+    bodyParserCandidate.type === "entity.too.large"
+  ) {
+    sendFailure(res, 413, "Request body is too large");
+    return;
+  }
+
   // Malformed JSON bodies are rejected by express.json() with a SyntaxError
   // flagged as `entity.parse.failed` (status 400). They are a client error,
   // not a server fault, so they must not surface as HTTP 500.

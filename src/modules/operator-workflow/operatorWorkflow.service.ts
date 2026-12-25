@@ -223,9 +223,28 @@ const buildAssignmentFilter = async (
 
   if (query.search) {
     const rx = new RegExp(escapeRegex(query.search), "i");
-    const [customers, categories] = await Promise.all([
+    const term = query.search.trim();
+    const fullId = /^[0-9a-fA-F]{24}$/.test(term) ? new Types.ObjectId(term) : null;
+    // Request numbers shown in the UI are the last 8 hex characters of the id.
+    const shortNumber = term.replace(/^#/, "").toLowerCase();
+    const shortIdPattern = !fullId && /^[0-9a-f]{8}$/.test(shortNumber) ? shortNumber : null;
+    const [customers, categories, shortIdMatches] = await Promise.all([
       User.find({ name: rx, role: "CUSTOMER" }).select("_id").lean(),
       WasteCategory.find({ name: rx }).select("_id").lean(),
+      shortIdPattern
+        ? CollectionRequest.find({
+            assignedOperator: operatorId,
+            $expr: {
+              $regexMatch: {
+                input: { $toLower: { $toString: "$_id" } },
+                regex: `${shortIdPattern}$`,
+              },
+            },
+          })
+            .select("_id")
+            .limit(50)
+            .lean()
+        : Promise.resolve([]),
     ]);
 
     const clauses: QueryFilter<ICollectionRequest>[] = [
@@ -233,8 +252,11 @@ const buildAssignmentFilter = async (
       { pickupAddress: rx },
       { additionalNotes: rx },
     ];
-    if (/^[0-9a-fA-F]{24}$/.test(query.search)) {
-      clauses.push({ _id: new Types.ObjectId(query.search) });
+    if (fullId) {
+      clauses.push({ _id: fullId });
+    }
+    if (shortIdMatches.length > 0) {
+      clauses.push({ _id: { $in: shortIdMatches.map((m) => m._id as Types.ObjectId) } });
     }
     if (customers.length > 0) {
       clauses.push({ customer: { $in: customers.map((c) => c._id) } });

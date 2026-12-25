@@ -1,8 +1,15 @@
 import { z } from "zod";
 
 const OBJECT_ID_PATTERN = /^[0-9a-fA-F]{24}$/;
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+// A flat character-class quantifier avoids V8 regex stack overflow on
+// multi-megabyte strings (a grouped `(?:...){4}*` pattern throws
+// `RangeError: Maximum call stack size exceeded` on ~7 MB base64 strings).
+// Exact canonical base64 (padding) is still enforced in decodeBase64 via a
+// decode/re-encode round-trip check.
+const BASE64_CHARSET_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+// Base64 expands 3 bytes into 4 characters (plus up to 2 padding characters).
+const MAX_UPLOAD_BASE64_CHARS = 4 * Math.ceil(MAX_UPLOAD_BYTES / 3);
 
 const positiveInteger = (max: number) =>
   z.preprocess(
@@ -25,7 +32,8 @@ export const createUploadSchema = z
     contentBase64: z
       .string()
       .min(1, "Content cannot be empty")
-      .regex(BASE64_PATTERN, "Content must be valid base64"),
+      .max(MAX_UPLOAD_BASE64_CHARS, "File is too large. Maximum size is 5 MiB.")
+      .regex(BASE64_CHARSET_PATTERN, "Content must be valid base64"),
     relatedRequestId: z
       .string()
       .regex(OBJECT_ID_PATTERN, "Related request id must be a valid MongoDB ObjectId")

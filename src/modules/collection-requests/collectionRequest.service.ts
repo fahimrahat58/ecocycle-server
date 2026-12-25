@@ -570,8 +570,7 @@ export const createCollectionRequest = async (
   {
     const instant = resolveScheduledInstant(input.preferredPickupDate as any, input.preferredPickupTime as any);
     if (instant && instant.getTime() < Date.now()) {
-      const err: any = new Error("Preferred pickup date/time cannot be in the past.");
-      err.statusCode = 400; err.isOperational = true; throw err;
+      throw new ApiError(400, "Preferred pickup date/time cannot be in the past.");
     }
   }
   const serviceAreaId = toObjectId(input.serviceArea, "service area id");
