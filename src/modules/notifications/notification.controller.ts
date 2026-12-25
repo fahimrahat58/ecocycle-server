@@ -18,6 +18,11 @@ export const listMyNotifications = asyncHandler(async (req, res) => {
   res.json({ success: true, message: "Notifications retrieved successfully", data: result });
 });
 
+export const getUnreadCount = asyncHandler(async (req, res) => {
+  const result = await notificationQueryService.getUnreadCount(getUserId(req));
+  res.json({ success: true, message: "Unread notification count retrieved successfully", data: result });
+});
+
 export const markNotificationRead = asyncHandler(async (req, res) => {
   const { id } = validate(notificationIdParamSchema, req.params);
   const notification = await notificationQueryService.markNotificationRead(getUserId(req), toObjectId(id, "notification id"));

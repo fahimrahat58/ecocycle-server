@@ -9,6 +9,7 @@ import {
   type IUser,
 } from "../../models/index.js";
 import { ApiError } from "../../utils/api-error.js";
+import { assertNotPastScheduled } from "../../utils/schedule-time.js";
 import { getDuplicateKeyValue, isDuplicateKeyError } from "../../utils/mongo-error.js";
 import { formatRequestNumber } from "../../utils/request-display.js";
 import { escapeRegex } from "../../utils/validation.js";
@@ -22,9 +23,9 @@ import {
   type CollectionRequestResponse,
   type PaginationMetadata,
 } from "../collection-requests/collectionRequest.service.js";
-import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
+import { emitNotificationSafely } from "../notifications/notification.service.js";
+import { nextRequiredStep } from "../collection-requests/workflow.js";
 import {
-  OPERATOR_UPDATABLE_STATUSES,
   type AssignOperatorInput,
   type CreateOperatorInput,
   type ListMyAssignmentsQuery,
@@ -33,8 +34,6 @@ import {
   type UpdateAssignmentStatusInput,
   type UpdateOperatorInput,
 } from "./operatorWorkflow.validation.js";
-
-type OperatorUpdatableStatus = (typeof OPERATOR_UPDATABLE_STATUSES)[number];
 
 type OperatorSummarySource = Pick<IUser, "name" | "email" | "role"> & {
   _id: Types.ObjectId;
@@ -48,22 +47,16 @@ type CustomerSummarySource = Pick<IUser, "name"> & {
   _id: Types.ObjectId;
 };
 
-const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["PENDING", "APPROVED"];
-// Reassignment is allowed before collection starts.
+// Step 2 assigns the operator during approval; this standalone assignment is only
+// for an APPROVED request that has no operator yet. It never changes the status.
+const ASSIGNABLE_STATUSES: readonly CollectionStatus[] = ["APPROVED"];
+// Reassignment is allowed before collection starts (APPROVED or SCHEDULED); ASSIGNED
+// is kept only as a legacy alias for requests created by the old flow.
 const REASSIGNABLE_STATUSES: readonly CollectionStatus[] = [
   "APPROVED",
   "ASSIGNED",
-  "IN_PROGRESS",
+  "SCHEDULED",
 ];
-
-const OPERATOR_TRANSITIONS: Record<
-  OperatorUpdatableStatus,
-  readonly CollectionStatus[]
-> = {
-  SCHEDULED: ["ASSIGNED", "APPROVED"],
-  IN_PROGRESS: ["ASSIGNED", "SCHEDULED"],
-  COLLECTED: ["SCHEDULED", "IN_PROGRESS"],
-};
 
 export interface OperatorSummary {
   id: string;
@@ -79,6 +72,7 @@ export interface OperatorSummary {
 export interface CustomerSummary {
   id: string;
   name: string;
+  email?: string;
 }
 
 export interface OperatorAssignmentResponse extends CollectionRequestResponse {
@@ -123,6 +117,9 @@ const serializeOperator = (operator: OperatorSummarySource): OperatorSummary => 
 const serializeCustomer = (customer: CustomerSummarySource): CustomerSummary => ({
   id: String(customer._id),
   name: customer.name,
+  ...(typeof (customer as any).email === "string" && (customer as any).email
+    ? { email: (customer as any).email }
+    : {}),
 });
 
 const loadOperatorSummaries = async (
@@ -145,7 +142,7 @@ const loadCustomerSummaries = async (
   if (uniqueIds.length === 0) return new Map();
 
   const customers = await User.find({ _id: { $in: uniqueIds }, role: "CUSTOMER" })
-    .select("name")
+    .select("name email")
     .lean();
 
   return new Map(customers.map((customer) => [String(customer._id), serializeCustomer(customer as CustomerSummarySource)]));
@@ -282,7 +279,10 @@ const ensureOwnedAssignmentForError = async (
   if (!existing || !existing.assignedOperator || String(existing.assignedOperator) !== operatorId.toHexString()) {
     throw new ApiError(404, "Assignment not found");
   }
-  throw new ApiError(409, `Cannot change status while the request is ${existing.collectionStatus}`);
+  throw new ApiError(
+    409,
+    `Cannot perform this action while the request is ${existing.collectionStatus}. Next required step: ${nextRequiredStep(existing.collectionStatus)}.`,
+  );
 };
 
 export const listAvailableOperators = async (query: ListOperatorsQuery): Promise<OperatorListResult> => {
@@ -305,10 +305,22 @@ export const listAvailableOperators = async (query: ListOperatorsQuery): Promise
   }
 
   const skip = (query.page - 1) * query.limit;
+  const operatorSort: Record<string, 1 | -1> =
+    query.sort === "oldest"
+      ? { createdAt: 1, _id: 1 }
+      : query.sort === "name_asc"
+        ? { name: 1, _id: 1 }
+        : query.sort === "name_desc"
+          ? { name: -1, _id: -1 }
+          : query.sort === "status_asc"
+            ? { isActive: -1, createdAt: -1, _id: -1 }
+            : query.sort === "status_desc"
+              ? { isActive: 1, createdAt: -1, _id: -1 }
+              : { createdAt: -1, _id: -1 };
   const [operators, total] = await Promise.all([
     User.find(filter)
       .select("name email role isActive phoneNumber createdAt updatedAt")
-      .sort({ createdAt: -1, _id: -1 })
+      .sort(operatorSort)
       .skip(skip)
       .limit(query.limit)
       .lean(),
@@ -325,8 +337,8 @@ export const getOperatorById = async (operatorId: Types.ObjectId): Promise<Opera
   const operator = await ensureOperatorRecordExists(operatorId);
   const [totalAssigned, activeAssignments, collectedAssignments, completedAssignments] = await Promise.all([
     CollectionRequest.countDocuments({ assignedOperator: operatorId }),
-    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: { $in: ["ASSIGNED", "IN_PROGRESS"] } }),
-    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: "COLLECTED" }),
+    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: { $in: ["APPROVED", "ASSIGNED", "SCHEDULED", "IN_PROGRESS"] } }),
+    CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: { $in: ["COLLECTED", "AWAITING_PAYMENT", "PAID"] } }),
     CollectionRequest.countDocuments({ assignedOperator: operatorId, collectionStatus: "COMPLETED" }),
   ]);
   return {
@@ -546,7 +558,7 @@ export const assignOperator = async (
       assignedOperator: null,
       collectionStatus: { $in: [...ASSIGNABLE_STATUSES] },
     },
-    { $set: { assignedOperator: operatorId, collectionStatus: "ASSIGNED" } },
+    { $set: { assignedOperator: operatorId } },
     { returnDocument: "after", runValidators: true },
   );
 
@@ -555,7 +567,16 @@ export const assignOperator = async (
     if (!latest) throw new ApiError(404, "Collection request not found");
     rejectTerminalAssignment(latest.collectionStatus);
     if (latest.assignedOperator) throw new ApiError(409, "This request already has an assigned operator");
-    throw new ApiError(409, "Request is no longer available for assignment");
+    if (latest.collectionStatus === "REQUESTED" || latest.collectionStatus === "PENDING") {
+      throw new ApiError(
+        409,
+        "This request must be approved first. Approve the request with an active operator assigned. Next required step: admin approval with operator assignment.",
+      );
+    }
+    throw new ApiError(
+      409,
+      `Request cannot be assigned while it is ${latest.collectionStatus}. Next required step: ${nextRequiredStep(latest.collectionStatus)}.`,
+    );
   }
 
   await emitNotificationSafely({
@@ -620,6 +641,17 @@ export const reassignOperator = async (
       dedupeKey: `collection-request:${String(updated._id)}:reassigned-away:${String(previousOperatorId)}:${operatorId.toHexString()}`,
     });
   }
+  // Notify the customer that their assigned operator changed.
+  if (updated.customer) {
+    await emitNotificationSafely({
+      userId: updated.customer as Types.ObjectId,
+      title: "Pickup operator updated",
+      message: `Collection request ${formatRequestNumber(updated._id)} has been reassigned to ${activeOperator.name}.`,
+      type: "OPERATOR_REASSIGNED",
+      relatedRequestId: updated._id as Types.ObjectId,
+      dedupeKey: `collection-request:${String(updated._id)}:reassigned-customer:${String(previousOperatorId)}:${operatorId.toHexString()}`,
+    });
+  }
 
   const relations = await loadAssignmentRelations([updated]);
   const serialized = serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
@@ -651,11 +683,15 @@ export const scheduleAssignment = async (
 ): Promise<OperatorAssignmentResponse> => {
   await ensureActiveOperatorAccess(operatorId);
   const now = new Date();
+  // Server-side (Bangladesh-time) guard: cannot schedule pickup in the past.
+  assertNotPastScheduled({ scheduledDate: input.confirmedPickupDate, scheduledTime: input.confirmedPickupTime, now, actionLabel: "Scheduling" });
+  // Step 3: only the assigned operator can confirm the pickup schedule, and only
+  // on an APPROVED request. ASSIGNED is accepted only as a legacy alias.
   const updated = await CollectionRequest.findOneAndUpdate(
     {
       _id: requestId,
       assignedOperator: operatorId,
-      collectionStatus: { $in: ["ASSIGNED", "APPROVED", "SCHEDULED"] },
+      collectionStatus: { $in: ["APPROVED", "ASSIGNED"] },
     },
     {
       $set: {
@@ -664,7 +700,9 @@ export const scheduleAssignment = async (
         confirmedPickupTime: input.confirmedPickupTime,
         scheduledAt: now,
         scheduledBy: operatorId,
-        ...(input.notes !== undefined ? { additionalNotes: input.notes.trim() || undefined } : {}),
+        // Keep the operator's schedule note separate from the customer's
+        // original additionalNotes so instructions are never overwritten.
+        ...(input.notes !== undefined ? { scheduleNotes: input.notes.trim() || null } : {}),
       },
     },
     { returnDocument: "after", runValidators: true },
@@ -673,6 +711,8 @@ export const scheduleAssignment = async (
     await ensureOwnedAssignmentForError(operatorId, requestId);
     throw new ApiError(409, "Pickup could not be scheduled for this request");
   }
+  // (The schedule is only reachable from APPROVED; a SCHEDULED request can be
+  // rescheduled by the same operator through this same guard only if still APPROVED.)
   await emitNotificationSafely({
     userId: updated.customer as Types.ObjectId,
     title: "Pickup scheduled",
@@ -702,52 +742,29 @@ export const updateAssignmentStatus = async (
   input: UpdateAssignmentStatusInput,
 ): Promise<OperatorAssignmentResponse> => {
   await ensureActiveOperatorAccess(operatorId);
+  const current = await CollectionRequest.findOne({ _id: requestId, assignedOperator: operatorId })
+    .select("collectionStatus")
+    .lean();
+  if (!current) throw new ApiError(404, "Assignment not found");
   const targetStatus = input.collectionStatus;
-  const allowedFrom = OPERATOR_TRANSITIONS[targetStatus];
-  const now = new Date();
-  const set: Record<string, unknown> = { collectionStatus: targetStatus };
   if (targetStatus === "SCHEDULED") {
     // Require explicit confirmed schedule details via /schedule endpoint.
     throw new ApiError(400, "Use the schedule endpoint to confirm pickup date and time slot");
   }
-
-  const updated = await CollectionRequest.findOneAndUpdate(
-    {
-      _id: requestId,
-      assignedOperator: operatorId,
-      collectionStatus: { $in: [...allowedFrom] },
-    },
-    { $set: set },
-    { returnDocument: "after", runValidators: true },
+  if (targetStatus === "IN_PROGRESS") {
+    // Legacy status removed from the strict workflow: collection is recorded directly
+    // with actual weights once the scheduled pickup time has arrived.
+    throw new ApiError(
+      409,
+      `IN_PROGRESS is not part of the EcoCycle workflow. Next required step: ${nextRequiredStep(current.collectionStatus)}.`,
+    );
+  }
+  // COLLECTED cannot be set directly: the collected-weights endpoint validates every
+  // category and calculates the final fee atomically.
+  throw new ApiError(
+    409,
+    `Collection must be recorded through the collected-weights endpoint so weights and the final fee are validated. Next required step: ${nextRequiredStep(current.collectionStatus)}.`,
   );
-
-  if (!updated) {
-    await ensureOwnedAssignmentForError(operatorId, requestId);
-    throw new ApiError(409, "Status update failed");
-  }
-
-
-  // Only on successful transition to COLLECTED (atomic update above prevents duplicate sends on repeats).
-  if (targetStatus === "COLLECTED") {
-    await emitNotificationSafely({
-      userId: updated.customer as Types.ObjectId,
-      title: "Waste collected",
-      message: `Waste for collection request ${formatRequestNumber(updated._id)} has been collected.`,
-      type: "WASTE_COLLECTED",
-      relatedRequestId: updated._id as Types.ObjectId,
-      dedupeKey: `collection-request:${String(updated._id)}:collected:customer:${String(updated.customer)}`,
-    });
-    await emitNotificationToAdminsSafely({
-      title: "Waste collected",
-      message: `Collection request ${formatRequestNumber(updated._id)} was marked as collected by the assigned operator.`,
-      type: "WASTE_COLLECTED",
-      relatedRequestId: updated._id as Types.ObjectId,
-      dedupeKeyBase: `collection-request:${String(updated._id)}:collected`,
-    });
-  }
-
-  const relations = await loadAssignmentRelations([updated]);
-  return serializeAssignment(updated, relations.categories, relations.customers, relations.operators);
 };
 
 export const completeAssignment = async (
@@ -755,9 +772,9 @@ export const completeAssignment = async (
   requestId: Types.ObjectId,
 ): Promise<OperatorAssignmentResponse> => {
   await ensureActiveOperatorAccess(operatorId);
-  // Enforce ownership before delegating to the shared completion guards.
-  await getMyAssignment(operatorId, requestId);
-  await completeCollectionRequest(requestId, operatorId);
+  // Step 8 guards live in completeCollectionRequest: assigned operator only,
+  // request must be PAID with verified payment and every category processed.
+  await completeCollectionRequest(requestId, operatorId, "OPERATOR");
   return getMyAssignment(operatorId, requestId);
 };
 

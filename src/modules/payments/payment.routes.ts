@@ -30,6 +30,10 @@ customerPaymentRouter.use(
   }),
 );
 customerPaymentRouter.post("/:id/pay", paymentController.createCheckoutSession);
+customerPaymentRouter.post(
+  "/:id/confirm-payment",
+  paymentController.confirmCheckoutSession,
+);
 
 const stripeWebhookRouter = Router();
 

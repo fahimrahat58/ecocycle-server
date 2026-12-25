@@ -28,15 +28,15 @@ operatorCollectionRequestRouter.get("/:id", operatorWorkflowController.getMyAssi
 operatorCollectionRequestRouter.patch("/:id/status", operatorWorkflowController.updateAssignmentStatus);
 operatorCollectionRequestRouter.post("/:id/schedule", operatorWorkflowController.scheduleAssignment);
 operatorCollectionRequestRouter.post("/:id/complete", operatorWorkflowController.completeAssignment);
-operatorCollectionRequestRouter.post("/:id/calculate-fee", (req, res, next) =>
+operatorCollectionRequestRouter.post("/:id/calculate-fee", operatorWorkflowController.requireActiveOperator, (req, res, next) =>
   import("../collection-requests/collectionRequest.controller.js").then((m) => m.calculateAssignmentFee(req, res, next)).catch(next)
 );
 // Operator records actual collected weights (no pricing/payment control).
-operatorCollectionRequestRouter.post("/:id/collected-weights", (req, res, next) =>
+operatorCollectionRequestRouter.post("/:id/collected-weights", operatorWorkflowController.requireActiveOperator, (req, res, next) =>
   import("../collection-requests/collectionRequest.controller.js").then((m) => m.recordCollectedWeights(req, res, next)).catch(next)
 );
 // Operator can record recycling/processing results for assigned collected/paid requests.
-operatorCollectionRequestRouter.post("/:id/process-items", (req, res, next) =>
+operatorCollectionRequestRouter.post("/:id/process-items", operatorWorkflowController.requireActiveOperator, (req, res, next) =>
   import("../collection-requests/collectionRequest.controller.js").then((m) => m.processCollectionItems(req, res, next)).catch(next)
 );
 

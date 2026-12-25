@@ -14,6 +14,8 @@ export const NOTIFICATION_TYPES = [
   "PAYMENT_COMPLETED",
   "PAYMENT_REFUNDED",
   "RECYCLING_COMPLETED",
+  "REQUEST_COMPLETED",
+  "REQUEST_CANCELLED",
 ] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];

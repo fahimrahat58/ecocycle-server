@@ -18,13 +18,16 @@ import {
   loadCategorySummaries,
   type PaginationMetadata,
 } from "../collection-requests/collectionRequest.service.js";
+import { deleteUpload } from "../uploads/uploads.service.js";
 import type {
   ListCustomerPaymentsQuery,
   ListRecyclingResultsQuery,
+  UpdateAdminProfileInput,
   UpdateCustomerProfileInput,
+  UpdateOperatorProfileInput,
 } from "./customerProfile.validation.js";
 
-export interface CustomerProfile {
+export interface UserProfile {
   id: string;
   name: string;
   email: string;
@@ -35,6 +38,23 @@ export interface CustomerProfile {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// Backward-compatible alias for existing customer-profile consumers.
+export type CustomerProfile = UserProfile;
+
+type ProfileRole = "CUSTOMER" | "ADMIN" | "OPERATOR";
+type ProfileUpdateInput = UpdateCustomerProfileInput | UpdateAdminProfileInput | UpdateOperatorProfileInput;
+
+const PROFILE_FIELD_SELECT =
+  "name email role phoneNumber image isActive createdAt updatedAt";
+
+const ROLE_LABELS: Record<ProfileRole, string> = {
+  CUSTOMER: "Customer",
+  ADMIN: "Admin",
+  OPERATOR: "Operator",
+};
+
+const PROFILE_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 export interface CustomerPaymentListItem {
   id: string;
@@ -131,7 +151,7 @@ type RecyclingRequest = {
 const nullableNumber = (value?: number | null): number | null =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 
-const serializeProfile = (user: any): CustomerProfile => ({
+const serializeProfile = (user: any): UserProfile => ({
   id: String(user._id),
   name: user.name,
   email: user.email,
@@ -143,57 +163,131 @@ const serializeProfile = (user: any): CustomerProfile => ({
   updatedAt: user.updatedAt,
 });
 
-export const getCustomerProfile = async (
-  customerId: Types.ObjectId,
-): Promise<CustomerProfile> => {
-  const user = await User.findById(customerId)
-    .select("name email role phoneNumber image isActive createdAt updatedAt")
-    .lean();
+/**
+ * Reads the profile of the authenticated user, verifying that the persisted
+ * account role matches the role enforced by the route.
+ */
+export const getProfileForRole = async (
+  userId: Types.ObjectId,
+  role: ProfileRole,
+): Promise<UserProfile> => {
+  const user = await User.findById(userId).select(PROFILE_FIELD_SELECT).lean();
 
   if (!user) {
-    throw new ApiError(404, "Customer not found");
+    throw new ApiError(404, `${ROLE_LABELS[role]} not found`);
   }
-  if (user.role !== "CUSTOMER") {
+  if (user.role !== role) {
     throw new ApiError(403, "Access denied");
   }
 
   return serializeProfile(user);
 };
 
-export const updateCustomerProfile = async (
-  customerId: Types.ObjectId,
-  input: UpdateCustomerProfileInput,
-): Promise<CustomerProfile> => {
-  // Ownership: only the authenticated customer can update their own record.
-  const user = await User.findById(customerId).select("name email role phoneNumber image isActive createdAt updatedAt");
-  if (!user) {
-    throw new ApiError(404, "Customer not found");
+/**
+ * Removes the previous profile image's Upload record and Cloudinary asset once
+ * it has been replaced or cleared. Only uploads owned by the user and not
+ * attached to a collection request are touched, and failures are ignored so
+ * cleanup can never block a successful profile update.
+ */
+const cleanupReplacedImage = async (
+  userId: Types.ObjectId,
+  role: ProfileRole,
+  previousImage: string | null,
+  nextImage: string | null,
+): Promise<void> => {
+  if (!previousImage || previousImage === nextImage) return;
+
+  try {
+    const previousUpload = await Upload.findOne({
+      owner: userId,
+      secureUrl: previousImage,
+      relatedRequest: null,
+    })
+      .select("_id")
+      .lean<{ _id: Types.ObjectId } | null>();
+
+    if (!previousUpload) return;
+
+    await deleteUpload(previousUpload._id, { id: String(userId), role });
+  } catch {
+    // Best-effort cleanup only; the profile update already succeeded.
   }
-  if (user.role !== "CUSTOMER") {
+};
+
+/**
+ * Updates only the authenticated user's own safe, self-editable fields.
+ * Role, email, emailVerified, isActive, password and auth ids can never be
+ * changed through this path (also rejected by the strict Zod schemas).
+ */
+export const updateProfileForRole = async (
+  userId: Types.ObjectId,
+  role: ProfileRole,
+  input: ProfileUpdateInput,
+): Promise<UserProfile> => {
+  const user = await User.findById(userId).select(PROFILE_FIELD_SELECT);
+  if (!user) {
+    throw new ApiError(404, `${ROLE_LABELS[role]} not found`);
+  }
+  if (user.role !== role) {
     throw new ApiError(403, "Access denied");
   }
 
-  // Image URLs must point to an upload already owned by this customer. This prevents using the
+  // Image URLs must point to an image upload already owned by this user. This prevents using the
   // profile endpoint to embed arbitrary external URLs and keeps Cloudinary upload validation as
-  // the file type/size gate (JPEG/PNG/WebP/PDF accepted by uploads; profile UI limits to images).
+  // the file type/size gate (uploads accepts images/PDF; profile restricts to image MIME types).
   if (input.image !== undefined && input.image !== null) {
     const ownedUpload = await Upload.exists({
-      owner: customerId,
+      owner: userId,
       secureUrl: input.image,
-      mimeType: { $in: ["image/jpeg", "image/png", "image/webp"] },
+      mimeType: { $in: PROFILE_IMAGE_MIME_TYPES },
     });
-    if (!ownedUpload) throw new ApiError(400, "Profile image must be an image uploaded by this customer");
+    if (!ownedUpload) {
+      throw new ApiError(400, "Profile image must be an image uploaded by this account");
+    }
   }
+
+  const previousImage = user.image ?? null;
+  const nextPhoneNumber = "phoneNumber" in input ? input.phoneNumber : undefined;
 
   // Only allow explicitly safe, user-editable fields. Never role/email/emailVerified/isActive/password/auth ids.
   if (input.name !== undefined) user.name = input.name;
-  if (input.phoneNumber !== undefined) user.phoneNumber = input.phoneNumber;
+  if (nextPhoneNumber !== undefined) user.phoneNumber = nextPhoneNumber;
   if (input.image !== undefined) (user as any).image = input.image;
 
   await user.save();
 
+  const nextImage = input.image !== undefined ? input.image : previousImage;
+  await cleanupReplacedImage(userId, role, previousImage, nextImage);
+
   return serializeProfile(user.toObject());
 };
+
+export const getCustomerProfile = async (
+  customerId: Types.ObjectId,
+): Promise<UserProfile> => getProfileForRole(customerId, "CUSTOMER");
+
+export const updateCustomerProfile = async (
+  customerId: Types.ObjectId,
+  input: UpdateCustomerProfileInput,
+): Promise<UserProfile> => updateProfileForRole(customerId, "CUSTOMER", input);
+
+export const getAdminProfile = async (
+  adminId: Types.ObjectId,
+): Promise<UserProfile> => getProfileForRole(adminId, "ADMIN");
+
+export const updateAdminProfile = async (
+  adminId: Types.ObjectId,
+  input: UpdateAdminProfileInput,
+): Promise<UserProfile> => updateProfileForRole(adminId, "ADMIN", input);
+
+export const getOperatorProfile = async (
+  operatorId: Types.ObjectId,
+): Promise<UserProfile> => getProfileForRole(operatorId, "OPERATOR");
+
+export const updateOperatorProfile = async (
+  operatorId: Types.ObjectId,
+  input: UpdateOperatorProfileInput,
+): Promise<UserProfile> => updateProfileForRole(operatorId, "OPERATOR", input);
 
 export const listCustomerPayments = async (
   customerId: Types.ObjectId,
@@ -210,7 +304,7 @@ export const listCustomerPayments = async (
         "collectionRequest",
         "collectionStatus finalAmount wasteCategory pickupAddress",
       )
-      .sort({ createdAt: -1, _id: -1 })
+      .sort(query.sort === "oldest" ? { createdAt: 1, _id: 1 } : { createdAt: -1, _id: -1 })
       .skip(skip)
       .limit(query.limit)
       .lean<PopulatedPayment[]>(),
@@ -324,10 +418,17 @@ export const listRecyclingResults = async (
     result.categoryName = categories.get(result.categoryId)?.name ?? null;
   }
 
-  results.sort((a, b) => {
+results.sort((a, b) => {
     const aTime = a.processedAt?.getTime() ?? 0;
     const bTime = b.processedAt?.getTime() ?? 0;
-    return bTime - aTime || b.requestId.localeCompare(a.requestId);
+    // Tie-break on request + category so the order is a strict reverse when
+    // flipping between newest and oldest even for identical timestamps.
+    const tieBreak =
+      a.requestId.localeCompare(b.requestId) || a.categoryId.localeCompare(b.categoryId);
+    if (query.sort === "oldest") {
+      return aTime - bTime || tieBreak;
+    }
+    return bTime - aTime || -tieBreak;
   });
 
   const skip = (query.page - 1) * query.limit;

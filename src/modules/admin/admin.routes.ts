@@ -10,7 +10,7 @@ adminDashboardRouter.use(authenticate, authorize("ADMIN"));
 adminDashboardRouter.get(
   "/stats",
   asyncHandler(async (_req, res) => {
-    const [requestAgg, totalCustomers, totalOperators, activeWasteCategories, paidPayments, revenueAgg] = await Promise.all([
+    const [requestAgg, weightAgg, totalCustomers, totalOperators, activeWasteCategories, paidPayments, revenueAgg] = await Promise.all([
       CollectionRequest.aggregate<{
         _id: null;
         totalCollectionRequests: number;
@@ -25,9 +25,6 @@ adminDashboardRouter.get(
         cancelledRequests: number;
         rejectedRequests: number;
         paidRequests: number;
-        totalWasteCollected: number;
-        totalRecycledWaste: number;
-        totalNonRecyclableWaste: number;
       }>([
         {
           $group: {
@@ -45,9 +42,24 @@ adminDashboardRouter.get(
             rejectedRequests: { $sum: { $cond: [{ $eq: ["$collectionStatus", "REJECTED"] }, 1, 0] } },
             // Request paymentStatus is synced by existing payment workflows/webhooks.
             paidRequests: { $sum: { $cond: [{ $eq: ["$paymentStatus", "PAID"] }, 1, 0] } },
-            totalWasteCollected: { $sum: { $ifNull: ["$actualTotalQuantity", 0] } },
-            totalRecycledWaste: { $sum: { $ifNull: ["$totalRecyclableQuantity", 0] } },
-            totalNonRecyclableWaste: { $sum: { $ifNull: ["$totalNonRecyclableQuantity", 0] } },
+          },
+        },
+      ]),
+      // Waste totals must come from actual per-item collected/processed weights
+      // (the previous $actualTotalQuantity fields do not exist on requests).
+      CollectionRequest.aggregate<{
+        _id: null;
+        totalWasteCollected: number;
+        totalRecycledWaste: number;
+        totalNonRecyclableWaste: number;
+      }>([
+        { $unwind: { path: "$items", preserveNullAndEmptyArrays: true } },
+        {
+          $group: {
+            _id: null,
+            totalWasteCollected: { $sum: { $ifNull: ["$items.actualCollectedWeight", 0] } },
+            totalRecycledWaste: { $sum: { $ifNull: ["$items.recyclableQuantity", 0] } },
+            totalNonRecyclableWaste: { $sum: { $ifNull: ["$items.nonRecyclableQuantity", 0] } },
           },
         },
       ]),
@@ -75,6 +87,8 @@ adminDashboardRouter.get(
       cancelledRequests: 0,
       rejectedRequests: 0,
       paidRequests: 0,
+    };
+    const weights = weightAgg[0] ?? {
       totalWasteCollected: 0,
       totalRecycledWaste: 0,
       totalNonRecyclableWaste: 0,
@@ -101,9 +115,9 @@ adminDashboardRouter.get(
         rejectedRequests: counts.rejectedRequests,
         paidRequests: counts.paidRequests,
         paidPayments,
-        totalWasteCollected: Number(counts.totalWasteCollected ?? 0),
-        totalRecycledWaste: Number(counts.totalRecycledWaste ?? 0),
-        totalNonRecyclableWaste: Number(counts.totalNonRecyclableWaste ?? 0),
+        totalWasteCollected: Number(weights.totalWasteCollected ?? 0),
+        totalRecycledWaste: Number(weights.totalRecycledWaste ?? 0),
+        totalNonRecyclableWaste: Number(weights.totalNonRecyclableWaste ?? 0),
         totalRevenue: Number(totalRevenue ?? 0),
         totalOperators,
         activeWasteCategories,

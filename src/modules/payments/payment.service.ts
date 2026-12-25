@@ -1,4 +1,4 @@
-import { isValidObjectId, type Types } from "mongoose";
+﻿import { isValidObjectId, type Types } from "mongoose";
 import type Stripe from "stripe";
 import {
   clientUrl,
@@ -15,13 +15,9 @@ import {
 } from "../../models/index.js";
 import { emitNotificationSafely, emitNotificationToAdminsSafely } from "../notifications/notification.service.js";
 import { ApiError } from "../../utils/api-error.js";
+import { formatRequestNumber } from "../../utils/request-display.js";
 import { isDuplicateKeyError } from "../../utils/mongo-error.js";
-import {
-  loadCategorySummaries,
-  serializeCollectionRequest,
-  type CollectionRequestResponse,
-} from "../collection-requests/collectionRequest.service.js";
-import type { SetFinalAmountInput } from "./payment.validation.js";
+import { nextRequiredStep } from "../collection-requests/workflow.js";
 
 const IN_PROGRESS_PAYMENT_STATUSES = ["PENDING", "PROCESSING"] as const;
 
@@ -81,6 +77,14 @@ export interface WebhookResult {
   duplicate: boolean;
 }
 
+export interface ConfirmCheckoutResult {
+  collectionRequestId: string;
+  paymentId: string;
+  paymentStatus: string;
+  requestPaymentStatus: string;
+  confirmed: boolean;
+}
+
 type StoredPayment = IPayment & { _id: Types.ObjectId };
 
 const currencyFactor = (currency: string): number => {
@@ -113,16 +117,24 @@ export const toStripeMinorUnits = (amount: number, currency: string): number => 
   return minorUnits;
 };
 
-const buildRedirectUrl = (path: string, includeSessionId = false): string => {
+const buildRedirectUrl = (
+  path: string,
+  options?: { includeSessionId?: boolean; requestId?: string },
+): string => {
   const url = new URL(clientUrl);
   url.search = "";
   url.hash = "";
   url.pathname = `${url.pathname.replace(/\/$/, "")}${path}`;
+  if (options?.requestId) {
+    url.searchParams.set("requestId", options.requestId);
+  }
 
   const base = url.toString();
-  return includeSessionId
-    ? `${base}${base.includes("?") ? "&" : "?"}session_id={CHECKOUT_SESSION_ID}`
-    : base;
+  if (options?.includeSessionId) {
+    // Stripe replaces the placeholder server-side in the redirect URL.
+    return `${base}${base.includes("?") ? "&" : "?"}session_id={CHECKOUT_SESSION_ID}`;
+  }
+  return base;
 };
 
 const getPaymentIntentId = (
@@ -145,59 +157,24 @@ const getRequestState = async (requestId: Types.ObjectId) => {
     .lean();
 };
 
-export const setFinalAmount = async (
-  requestId: Types.ObjectId,
-  input: SetFinalAmountInput,
-): Promise<CollectionRequestResponse> => {
-  const paidPayment = await Payment.exists({
-    collectionRequest: requestId,
-    paymentStatus: "SUCCEEDED",
-  });
+// NOTE: The final amount is never set manually. It is calculated by the backend
+// from actual collected weights and saved category price snapshots during step 5
+// (recordCollectedWeights), and the legacy /final-amount endpoint now only
+// re-derives that same deterministic fee while the request is AWAITING_PAYMENT.
 
-  if (paidPayment) {
-    throw new ApiError(409, "Final amount cannot be changed after payment");
-  }
-
-  // PENDING is locked too: changing the amount while a Checkout Session is
-  // active would make the webhook amount verification fail.
-  const updated = await CollectionRequest.findOneAndUpdate(
-    {
-      _id: requestId,
-      collectionStatus: "COLLECTED",
-      paymentStatus: { $nin: ["PENDING", "PAID"] },
-    },
-    { $set: { finalAmount: input.finalAmount } },
-    { returnDocument: "after", runValidators: true },
-  );
-
-  if (!updated) {
-    const existing = await getRequestState(requestId);
-
-    if (!existing) {
-      throw new ApiError(404, "Collection request not found");
-    }
-
-    if (existing.paymentStatus === "PAID" || paidPayment) {
-      throw new ApiError(409, "Final amount cannot be changed after payment");
-    }
-
-    if (existing.paymentStatus === "PENDING") {
-      throw new ApiError(409, "Final amount is locked while payment is in progress");
-    }
-
-    throw new ApiError(
-      409,
-      `Final amount can only be set after collection (current status: ${existing.collectionStatus})`,
-    );
-  }
-
-  const categories = await loadCategorySummaries([updated.wasteCategory]);
-  return serializeCollectionRequest(updated, categories);
+const normalizeEmail = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  if (!email || email.length > 254) return null;
+  // Conservative validation; Stripe performs canonical validation.
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return email;
 };
 
 export const createCheckoutSession = async (
   customerId: Types.ObjectId,
   requestId: Types.ObjectId,
+  customerEmail?: string,
 ): Promise<CheckoutSessionResult> => {
   const request = await CollectionRequest.findOne({
     _id: requestId,
@@ -208,13 +185,13 @@ export const createCheckoutSession = async (
     throw new ApiError(404, "Collection request not found");
   }
 
-  // Fee confirmation may move a collected request to AWAITING_PAYMENT before
-  // checkout starts. Both states represent a collected request with a final fee.
-  if (
-    request.collectionStatus !== "COLLECTED" &&
-    request.collectionStatus !== "AWAITING_PAYMENT"
-  ) {
-    throw new ApiError(409, "Payment can only start after collection");
+  // Step 6: payment can only start when the backend has moved the request to
+  // AWAITING_PAYMENT after collection and final-fee calculation.
+  if (request.collectionStatus !== "AWAITING_PAYMENT") {
+    throw new ApiError(
+      409,
+      `Payment can only start when the request is AWAITING_PAYMENT (current status: ${request.collectionStatus}). Next required step: ${nextRequiredStep(request.collectionStatus)}.`,
+    );
   }
 
   if (
@@ -222,7 +199,7 @@ export const createCheckoutSession = async (
     !Number.isFinite(request.finalAmount) ||
     request.finalAmount <= 0
   ) {
-    throw new ApiError(409, "Admin has not set a valid final amount");
+    throw new ApiError(409, "A valid final amount has not been calculated yet");
   }
 
   if (request.paymentStatus === "PAID") {
@@ -261,6 +238,7 @@ export const createCheckoutSession = async (
   const productName = category?.name
     ? `EcoCycle waste collection - ${category.name}`
     : "EcoCycle waste collection";
+  const verifiedCustomerEmail = normalizeEmail(customerEmail);
 
   let payment;
   try {
@@ -286,6 +264,7 @@ export const createCheckoutSession = async (
     const session = await stripe.checkout.sessions.create(
       {
         mode: "payment",
+        ...(verifiedCustomerEmail ? { customer_email: verifiedCustomerEmail } : {}),
         line_items: [
           {
             quantity: 1,
@@ -312,8 +291,13 @@ export const createCheckoutSession = async (
             paymentId: String(payment._id),
           },
         },
-        success_url: buildRedirectUrl("/payment/success", true),
-        cancel_url: buildRedirectUrl("/payment/cancel"),
+        success_url: buildRedirectUrl("/payment/success", {
+          includeSessionId: true,
+          requestId: String(request._id),
+        }),
+        cancel_url: buildRedirectUrl("/payment/cancel", {
+          requestId: String(request._id),
+        }),
         expires_at: Math.floor(Date.now() / 1000) + 3600,
       },
       { idempotencyKey: `ecocycle-checkout-${String(payment._id)}` },
@@ -344,9 +328,10 @@ export const createCheckoutSession = async (
     const lockedRequest = await CollectionRequest.findOneAndUpdate(
       {
         _id: requestId,
+        collectionStatus: "AWAITING_PAYMENT",
         paymentStatus: { $nin: ["PENDING", "PAID"] },
       },
-      { $set: { paymentStatus: "PENDING", ...(request.collectionStatus === "COLLECTED" ? { collectionStatus: "AWAITING_PAYMENT" } : {}) } },
+      { $set: { paymentStatus: "PENDING" } },
       { returnDocument: "after", runValidators: true },
     );
 
@@ -472,27 +457,33 @@ const markPaymentSucceeded = async (
     return;
   }
 
+  // Only a request that is still awaiting payment can transition to PAID. A late
+  // or replayed webhook can never regress a later status (e.g. COMPLETED -> PAID).
   await CollectionRequest.findOneAndUpdate(
-    { _id: payment.collectionRequest, paymentStatus: { $ne: "PAID" } },
+    {
+      _id: payment.collectionRequest,
+      paymentStatus: { $ne: "PAID" },
+      collectionStatus: { $in: ["AWAITING_PAYMENT", "COLLECTED"] },
+    },
     { $set: { paymentStatus: "PAID", collectionStatus: "PAID" } },
     { returnDocument: "after", runValidators: true },
   );
 
   // Best-effort notifications after verified webhook-driven payment success.
   // Dedupe keys make webhook retries/replays safe.
-  const requestId = String(payment.collectionRequest);
   const paymentId = String(payment._id);
+  const requestLabel = formatRequestNumber(payment.collectionRequest);
   await emitNotificationSafely({
     userId: payment.customer as Types.ObjectId,
     title: "Payment completed",
-    message: `Payment for collection request ${requestId} was completed successfully.`,
+    message: `Payment for collection request ${requestLabel} was completed successfully.`,
     type: "PAYMENT_COMPLETED",
     relatedRequestId: payment.collectionRequest as Types.ObjectId,
     dedupeKey: `payment:${paymentId}:succeeded:customer:${String(payment.customer)}`,
   });
   await emitNotificationToAdminsSafely({
     title: "Payment completed",
-    message: `A customer payment for collection request ${requestId} was completed successfully.`,
+    message: `A customer payment for collection request ${requestLabel} was completed successfully.`,
     type: "PAYMENT_COMPLETED",
     relatedRequestId: payment.collectionRequest as Types.ObjectId,
     dedupeKeyBase: `payment:${paymentId}:succeeded`,
@@ -513,8 +504,12 @@ const markPaymentNotPaid = async (
     { returnDocument: "after", runValidators: true },
   );
   await CollectionRequest.findOneAndUpdate(
-    { _id: payment.collectionRequest, paymentStatus: { $ne: "PAID" } },
-    { $set: { paymentStatus: requestPaymentStatus, ...(requestPaymentStatus === "FAILED" || requestPaymentStatus === "CANCELLED" ? { collectionStatus: "AWAITING_PAYMENT" } : {}) } },
+    {
+      _id: payment.collectionRequest,
+      paymentStatus: { $ne: "PAID" },
+      collectionStatus: { $in: ["AWAITING_PAYMENT", "COLLECTED"] },
+    },
+    { $set: { paymentStatus: requestPaymentStatus, collectionStatus: "AWAITING_PAYMENT" } },
     { returnDocument: "after", runValidators: true },
   );
 };
@@ -733,4 +728,63 @@ export const handleStripeEvent = async (
     );
     throw error;
   }
+};
+
+/**
+ * Server-side confirmation fallback for the success redirect.
+ *
+ * The session_id from the browser is used ONLY as a lookup key. We retrieve the
+ * Checkout Session from Stripe and verify payment server-side before updating
+ * any local record. This safely reconciles cases where the webhook is delayed
+ * or was not delivered, without trusting the redirect URL as proof of payment.
+ */
+export const confirmCheckoutSession = async (
+  customerId: Types.ObjectId,
+  requestId: Types.ObjectId,
+  sessionId: string,
+): Promise<ConfirmCheckoutResult> => {
+  const payment = await Payment.findOne({
+    collectionRequest: requestId,
+    customer: customerId,
+    stripeCheckoutSessionId: sessionId,
+  });
+
+  if (!payment) {
+    throw new ApiError(404, "Payment session not found for this request");
+  }
+
+  // Retrieve the authoritative session state from Stripe (server-side).
+  const session = await stripe.checkout.sessions.retrieve(sessionId);
+  const paymentIntentId = getPaymentIntentId(session);
+
+  // Verify the Stripe session belongs to this exact local payment/request/customer.
+  verifySession(session, payment as StoredPayment);
+
+  if (session.status === "complete" && session.payment_status === "paid") {
+    await markPaymentSucceeded(payment as StoredPayment, paymentIntentId);
+  } else if (session.status === "expired") {
+    await markPaymentNotPaid("checkout.session.expired", payment as StoredPayment);
+  } else if (session.payment_status === "unpaid" && (session.status === "open" || session.status === null)) {
+    // Checkout not completed yet; keep local state as pending/processing.
+    await markPaymentProcessing(payment as StoredPayment);
+  } else if (session.status === "complete" && session.payment_status === "unpaid") {
+    // Async payment methods can complete checkout before funds are confirmed.
+    await markPaymentProcessing(payment as StoredPayment);
+  }
+
+  const [freshPayment, freshRequest] = await Promise.all([
+    Payment.findById(payment._id).select("paymentStatus collectionRequest").lean(),
+    CollectionRequest.findById(requestId).select("paymentStatus").lean(),
+  ]);
+
+  const paymentStatus = freshPayment?.paymentStatus ?? payment.paymentStatus;
+  const requestPaymentStatus = freshRequest?.paymentStatus ?? "UNPAID";
+
+  return {
+    collectionRequestId: String(requestId),
+    paymentId: String(payment._id),
+    paymentStatus,
+    requestPaymentStatus,
+    confirmed: paymentStatus === "SUCCEEDED" && requestPaymentStatus === "PAID",
+  };
 };

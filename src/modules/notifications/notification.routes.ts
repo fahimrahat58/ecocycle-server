@@ -6,6 +6,7 @@ import * as notificationController from "./notification.controller.js";
 const notificationRouter = Router();
 notificationRouter.use(authenticate, authorize("CUSTOMER", "OPERATOR", "ADMIN"));
 notificationRouter.get("/", notificationController.listMyNotifications);
+notificationRouter.get("/unread-count", notificationController.getUnreadCount);
 notificationRouter.patch("/:id/read", notificationController.markNotificationRead);
 notificationRouter.patch("/read-all", notificationController.markAllNotificationsRead);
 

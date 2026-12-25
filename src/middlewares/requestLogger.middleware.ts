@@ -74,7 +74,10 @@ export const createRequestLogger =
 
     if (!isProductionLogging(env)) {
       morgan("dev", {
-        stream: { write: (line) => sink.log(line.trimEnd()) },
+        stream: {
+          write: (line) =>
+            sink.log(line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()),
+        },
       })(req, res, next);
       return;
     }

@@ -8,6 +8,7 @@ import * as paymentService from "./payment.service.js";
 import * as paymentAdminService from "./payment.admin.service.js";
 import {
   collectionRequestPaymentIdParamSchema,
+  confirmPaymentSchema,
   listAdminPaymentsQuerySchema,
   paymentIdParamSchema,
   setFinalAmountSchema,
@@ -59,15 +60,35 @@ export const createCheckoutSession = asyncHandler(async (req, res) => {
   validate(startPaymentSchema, req.body);
   const requestId = parseCollectionRequestId(req.params);
   const customerId = getCustomerId(req);
+  // Use the verified server-side auth identity (Better Auth JWT claim) only.
+  // Never trust client-supplied email.
   const checkout = await paymentService.createCheckoutSession(
     customerId,
     requestId,
+    req.user?.email,
   );
 
   res.status(201).json({
     success: true,
     message: "Checkout session created successfully",
     data: checkout,
+  });
+});
+
+export const confirmCheckoutSession = asyncHandler(async (req, res) => {
+  const input = validate(confirmPaymentSchema, req.body);
+  const requestId = parseCollectionRequestId(req.params);
+  const customerId = getCustomerId(req);
+  const result = await paymentService.confirmCheckoutSession(customerId, requestId, input.sessionId);
+
+  res.json({
+    success: true,
+    message: result.confirmed
+      ? "Payment confirmed successfully"
+      : result.paymentStatus === "PENDING" || result.paymentStatus === "PROCESSING"
+        ? "Payment is still being processed"
+        : "Payment is not confirmed",
+    data: result,
   });
 });
 

@@ -388,7 +388,7 @@ test("checkout creation makes customer detail report PENDING", async () => {
     customer._id,
     category._id,
     "UNPAID",
-    "COLLECTED",
+    "AWAITING_PAYMENT",
     25,
   );
 
@@ -404,7 +404,7 @@ test("verified successful webhook makes customer detail report PAID", async () =
     customer._id,
     category._id,
     "UNPAID",
-    "COLLECTED",
+    "AWAITING_PAYMENT",
     42,
   );
   await createCustomerCheckout(requestId);
@@ -445,7 +445,7 @@ test("expired and failed checkouts report their existing request statuses", asyn
       customer._id,
       category._id,
       "UNPAID",
-      "COLLECTED",
+      "AWAITING_PAYMENT",
       18,
     );
     await createCustomerCheckout(requestId);
@@ -490,7 +490,7 @@ test("customer request responses do not expose Stripe identifiers or secrets", a
     customer._id,
     category._id,
     "UNPAID",
-    "COLLECTED",
+    "AWAITING_PAYMENT",
     12,
   );
   await createCustomerCheckout(requestId);
@@ -578,7 +578,7 @@ test("checkout rollback never expires or downgrades a webhook-confirmed payment"
     customer._id,
     category._id,
     "UNPAID",
-    "COLLECTED",
+    "AWAITING_PAYMENT",
     18,
   );
   const requestObjectId = new mongoose.Types.ObjectId(requestId);

@@ -39,6 +39,8 @@ export interface AdminPaymentListItem {
   amount: number;
   currency: string;
   paymentStatus: PaymentStatus;
+  transactionId: string | null;
+  paymentMethod: string | null;
   paidAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -71,6 +73,10 @@ const serializePayment = (payment: PopulatedPayment): AdminPaymentListItem => ({
   amount: payment.amount,
   currency: payment.currency,
   paymentStatus: payment.paymentStatus,
+  // Admin-only read-only identifier for reconciliation. Stripe identifiers are
+  // never exposed through the API; use a stable internal reference instead.
+  transactionId: `ECO-${String(payment._id).slice(-8).toUpperCase()}`,
+  paymentMethod: payment.stripePaymentIntentId || payment.stripeCheckoutSessionId ? "Stripe Checkout" : null,
   paidAt: payment.paidAt ?? null,
   createdAt: payment.createdAt,
   updatedAt: payment.updatedAt,
@@ -109,12 +115,20 @@ export const listPaymentsForAdmin = async (
   }
 
   const skip = (query.page - 1) * query.limit;
+  const sortSpec: Record<string, 1 | -1> =
+    query.sort === "oldest"
+      ? { createdAt: 1, _id: 1 }
+      : query.sort === "amount_desc"
+        ? { amount: -1, createdAt: -1, _id: -1 }
+        : query.sort === "amount_asc"
+          ? { amount: 1, createdAt: -1, _id: -1 }
+          : { createdAt: -1, _id: -1 };
   const [payments, total] = await Promise.all([
     Payment.find(filter)
-      .select("-__v -stripeCheckoutSessionId -stripePaymentIntentId")
+      .select("-__v")
       .populate("customer", "name email role")
       .populate("collectionRequest", "collectionStatus paymentStatus finalAmount pickupAddress preferredPickupDate")
-      .sort({ createdAt: -1, _id: -1 })
+      .sort(sortSpec)
       .skip(skip)
       .limit(query.limit)
       .lean<PopulatedPayment[]>(),
@@ -129,7 +143,7 @@ export const listPaymentsForAdmin = async (
 
 export const getPaymentByIdForAdmin = async (id: Types.ObjectId): Promise<AdminPaymentListItem> => {
   const payment = await Payment.findById(id)
-    .select("-__v -stripeCheckoutSessionId -stripePaymentIntentId")
+    .select("-__v")
     .populate("customer", "name email role")
     .populate("collectionRequest", "collectionStatus paymentStatus finalAmount pickupAddress preferredPickupDate")
     .lean<PopulatedPayment | null>();

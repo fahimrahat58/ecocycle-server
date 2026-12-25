@@ -41,6 +41,10 @@ export interface ICollectionRequestItem {
   // Customer-requested quantity (legacy-compatible).
   quantity: number;
   unit: QuantityUnit;
+  // Optional per-category customer notes (additive; never required).
+  description?: string | null;
+  // Optional customer-uploaded waste image URL (additive; verified against Upload ownership).
+  imageUrl?: string | null;
   // Snapshot of category price at request creation (server-derived). Used for estimate and
   // as a stable fallback so future category price changes do not affect existing requests.
   estimatedPricePerUnit?: number | null;
@@ -106,11 +110,17 @@ export interface ICollectionRequest {
   // Operator-confirmed pickup schedule (additive). Preferred pickup remains the customer's request.
   confirmedPickupDate?: Date | null;
   confirmedPickupTime?: string | null;
+  // Optional note recorded by the operator when confirming the schedule. Kept
+  // separate from the customer's `additionalNotes` so scheduling never
+  // overwrites customer instructions.
+  scheduleNotes?: string | null;
   scheduledAt?: Date | null;
   scheduledBy?: Types.ObjectId | null;
   actualWasteRecordedAt?: Date | null;
   // Optional collection proof image (Cloudinary URL) uploaded by operator.
   collectionProofImageUrl?: string | null;
+  completedAt?: Date | null;
+  completedBy?: Types.ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -120,6 +130,8 @@ const collectionRequestItemSchema = new Schema<ICollectionRequestItem>(
     wasteCategory: { type: Schema.Types.ObjectId, ref: "WasteCategory", required: true },
     quantity: { type: Number, required: true, min: [0.01, "Quantity must be greater than 0"] },
     unit: { type: String, required: true, enum: { values: [...QUANTITY_UNITS], message: "{VALUE} is not a supported quantity unit" } },
+    description: { type: String, trim: true, maxlength: [500, "Item description cannot exceed 500 characters"], default: null },
+    imageUrl: { type: String, trim: true, maxlength: [500, "Item image URL cannot exceed 500 characters"], default: null },
     // Server-computed snapshot; never accepted from client.
     estimatedPricePerUnit: { type: Number, default: null, min: [0, "Estimated price per unit cannot be negative"] },
     actualCollectedWeight: { type: Number, default: null, min: [0, "Actual collected weight cannot be negative"] },
@@ -289,6 +301,12 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       maxlength: [50, "Confirmed pickup time cannot exceed 50 characters"],
       default: null,
     },
+    scheduleNotes: {
+      type: String,
+      trim: true,
+      maxlength: [500, "Schedule notes cannot exceed 500 characters"],
+      default: null,
+    },
     scheduledAt: { type: Date, default: null },
     scheduledBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     actualWasteRecordedAt: { type: Date, default: null },
@@ -298,6 +316,8 @@ const collectionRequestSchema = new Schema<ICollectionRequest>(
       maxlength: [500, "Collection proof image URL cannot exceed 500 characters"],
       default: null,
     },
+    completedAt: { type: Date, default: null },
+    completedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
   },
   {
     timestamps: true,

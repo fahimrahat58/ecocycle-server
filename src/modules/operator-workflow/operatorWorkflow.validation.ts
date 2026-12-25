@@ -52,6 +52,13 @@ const operatorUpdatableStatus = z.preprocess(
   z.enum([...OPERATOR_UPDATABLE_STATUSES]),
 );
 
+const directorySort = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
+  z
+    .enum(["newest", "oldest", "name_asc", "name_desc", "status_asc", "status_desc"])
+    .default("newest"),
+);
+
 export const listOperatorsQuerySchema = z
   .object({
     page,
@@ -60,8 +67,11 @@ export const listOperatorsQuerySchema = z
     // Optional admin filter. Public/assignment picker can request activeOnly.
     active: z.enum(["true", "false"]).optional(),
     activeOnly: z.enum(["true", "false"]).optional(),
+    sort: directorySort.optional(),
   })
   .strict();
+
+export type DirectorySort = z.infer<typeof directorySort>;
 
 export const collectionRequestIdParamSchema = z
   .object({

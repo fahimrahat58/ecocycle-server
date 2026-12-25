@@ -32,6 +32,11 @@ export const listMyNotifications = async (userId: Types.ObjectId, query: ListNot
   };
 };
 
+export const getUnreadCount = async (userId: Types.ObjectId) => {
+  const unreadCount = await Notification.countDocuments({ user: userId, isRead: false });
+  return { unreadCount };
+};
+
 export const markNotificationRead = async (userId: Types.ObjectId, notificationId: Types.ObjectId) => {
   const updated = await Notification.findOneAndUpdate(
     { _id: notificationId, user: userId },

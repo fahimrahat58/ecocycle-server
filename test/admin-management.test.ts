@@ -342,7 +342,8 @@ test("legacy final-amount endpoint calculates fee server-side and ignores client
     pickupAddress: "1 Fee Street",
     preferredPickupDate: new Date(Date.now() + 86400000),
     preferredPickupTime: "11:00",
-    collectionStatus: "COLLECTED",
+    // The request is already awaiting payment (collection + fee calculation done).
+    collectionStatus: "AWAITING_PAYMENT",
     paymentStatus: "UNPAID",
     finalAmount: null,
   });

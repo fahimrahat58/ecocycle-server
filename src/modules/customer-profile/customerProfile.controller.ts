@@ -7,22 +7,26 @@ import * as customerProfileService from "./customerProfile.service.js";
 import {
   listCustomerPaymentsQuerySchema,
   listRecyclingResultsQuerySchema,
+  updateAdminProfileSchema,
   updateCustomerProfileSchema,
+  updateOperatorProfileSchema,
 } from "./customerProfile.validation.js";
 
-const getCustomerId = (req: Request): Types.ObjectId => {
-  const customerId = req.user?.id;
+// Identity always comes from the verified JWT (req.user), never from the body,
+// query or params. There is no endpoint that accepts a target user id.
+const getAuthenticatedUserId = (req: Request): Types.ObjectId => {
+  const userId = req.user?.id;
 
-  if (!customerId) {
+  if (!userId) {
     throw new ApiError(401, "Authentication required");
   }
 
-  return toObjectId(customerId, "customer id");
+  return toObjectId(userId, "user id");
 };
 
 export const getProfile = asyncHandler(async (req, res) => {
   const profile = await customerProfileService.getCustomerProfile(
-    getCustomerId(req),
+    getAuthenticatedUserId(req),
   );
 
   res.json({
@@ -35,7 +39,7 @@ export const getProfile = asyncHandler(async (req, res) => {
 export const updateProfile = asyncHandler(async (req, res) => {
   const body = validate(updateCustomerProfileSchema, req.body);
   const profile = await customerProfileService.updateCustomerProfile(
-    getCustomerId(req),
+    getAuthenticatedUserId(req),
     body,
   );
 
@@ -46,10 +50,62 @@ export const updateProfile = asyncHandler(async (req, res) => {
   });
 });
 
+export const getAdminProfile = asyncHandler(async (req, res) => {
+  const profile = await customerProfileService.getAdminProfile(
+    getAuthenticatedUserId(req),
+  );
+
+  res.json({
+    success: true,
+    message: "Admin profile retrieved successfully",
+    data: profile,
+  });
+});
+
+export const updateAdminProfile = asyncHandler(async (req, res) => {
+  const body = validate(updateAdminProfileSchema, req.body);
+  const profile = await customerProfileService.updateAdminProfile(
+    getAuthenticatedUserId(req),
+    body,
+  );
+
+  res.json({
+    success: true,
+    message: "Admin profile updated successfully",
+    data: profile,
+  });
+});
+
+export const getOperatorProfile = asyncHandler(async (req, res) => {
+  const profile = await customerProfileService.getOperatorProfile(
+    getAuthenticatedUserId(req),
+  );
+
+  res.json({
+    success: true,
+    message: "Operator profile retrieved successfully",
+    data: profile,
+  });
+});
+
+export const updateOperatorProfile = asyncHandler(async (req, res) => {
+  const body = validate(updateOperatorProfileSchema, req.body);
+  const profile = await customerProfileService.updateOperatorProfile(
+    getAuthenticatedUserId(req),
+    body,
+  );
+
+  res.json({
+    success: true,
+    message: "Operator profile updated successfully",
+    data: profile,
+  });
+});
+
 export const listPayments = asyncHandler(async (req, res) => {
   const query = validate(listCustomerPaymentsQuerySchema, req.query);
   const result = await customerProfileService.listCustomerPayments(
-    getCustomerId(req),
+    getAuthenticatedUserId(req),
     query,
   );
 
@@ -63,7 +119,7 @@ export const listPayments = asyncHandler(async (req, res) => {
 export const listRecyclingResults = asyncHandler(async (req, res) => {
   const query = validate(listRecyclingResultsQuerySchema, req.query);
   const result = await customerProfileService.listRecyclingResults(
-    getCustomerId(req),
+    getAuthenticatedUserId(req),
     query,
   );
 

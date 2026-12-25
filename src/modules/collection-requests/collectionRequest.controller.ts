@@ -142,7 +142,8 @@ export const calculateAssignmentFee = asyncHandler(async (req, res) => {
 
 export const completeCollectionRequest = asyncHandler(async (req, res) => {
   const id = parseCollectionRequestId(req.params);
-  const adminId = getAdminId(req);
-  const request = await collectionRequestService.completeCollectionRequest(id, adminId);
+  const actorId = req.user?.id ? toObjectId(req.user.id, "user id") : getAdminId(req);
+  const role = (req.user?.role === "OPERATOR" ? "OPERATOR" : "ADMIN") as "ADMIN" | "OPERATOR";
+  const request = await collectionRequestService.completeCollectionRequest(id, actorId, role);
   res.json({ success: true, message: "Collection request completed successfully", data: request });
 });

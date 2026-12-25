@@ -53,6 +53,20 @@ export const startPaymentSchema = z.preprocess(
   z.object({}).strict(),
 );
 
+// Confirm requests must carry only the Stripe Checkout Session ID (from the
+// redirect). It is used as a lookup key; payment is still verified server-side
+// against Stripe and only marked PAID when Stripe confirms it.
+export const confirmPaymentSchema = z
+  .object({
+    sessionId: z
+      .string()
+      .trim()
+      .min(1, "sessionId is required")
+      .max(255, "sessionId is too long")
+      .regex(/^cs_[A-Za-z0-9_]+$/, "sessionId must be a Stripe Checkout Session id"),
+  })
+  .strict();
+
 export const collectionRequestPaymentIdParamSchema =
   collectionRequestIdParamSchema;
 
@@ -73,6 +87,10 @@ export const listAdminPaymentsQuerySchema = z
       .optional(),
     createdFrom: z.coerce.date().optional(),
     createdTo: z.coerce.date().optional(),
+    sort: z.preprocess(
+      (value) => (typeof value === "string" ? value.trim() : value),
+      z.enum(["newest", "oldest", "amount_desc", "amount_asc"]).default("newest"),
+    ),
   })
   .strict()
   .refine(
@@ -87,4 +105,5 @@ export const paymentIdParamSchema = z
   .strict();
 
 export type SetFinalAmountInput = z.infer<typeof setFinalAmountSchema>;
+export type ConfirmPaymentInput = z.infer<typeof confirmPaymentSchema>;
 export type ListAdminPaymentsQuery = z.infer<typeof listAdminPaymentsQuerySchema>;

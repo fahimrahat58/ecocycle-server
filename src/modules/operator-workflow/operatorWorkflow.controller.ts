@@ -35,6 +35,13 @@ const parseOperatorId = (params: unknown) => {
   return toObjectId(id, "operator id");
 };
 
+// Deactivated operators must not keep operating through still-valid tokens.
+export const requireActiveOperator = asyncHandler(async (req, _res, next) => {
+  const operatorId = getOperatorId(req);
+  await operatorWorkflowService.ensureActiveOperatorAccess(operatorId);
+  next();
+});
+
 export const listAvailableOperators = asyncHandler(async (req, res) => {
   const query = validate(listOperatorsQuerySchema, req.query);
   const result = await operatorWorkflowService.listAvailableOperators(query);

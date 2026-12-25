@@ -4,6 +4,7 @@ import { ApiError } from "../../utils/api-error.js";
 import { asyncHandler } from "../../utils/async-handler.js";
 import { toObjectId } from "../../utils/validation.js";
 import * as analyticsService from "./analytics.service.js";
+import * as operatorWorkflowService from "../operator-workflow/operatorWorkflow.service.js";
 
 const getUserId = (req: Request): Types.ObjectId => {
   const userId = req.user?.id;
@@ -36,7 +37,10 @@ export const getCustomerAnalytics = asyncHandler(async (req, res) => {
 });
 
 export const getOperatorAnalytics = asyncHandler(async (req, res) => {
-  const data = await analyticsService.getOperatorAnalytics(getUserId(req));
+  const operatorId = getUserId(req);
+  // Inactive operators must not be able to keep reading operator analytics.
+  await operatorWorkflowService.ensureActiveOperatorAccess(operatorId);
+  const data = await analyticsService.getOperatorAnalytics(operatorId);
 
   res.json({
     success: true,

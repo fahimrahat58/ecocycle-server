@@ -166,8 +166,10 @@ test("customer profile update only mutates safe fields and validates image owner
   assert.equal(dataOf(withImage.body).image, upload.secureUrl);
 });
 
-test("customer can cancel only pre-collection requests (REQUESTED/APPROVED/SCHEDULED)", async () => {
-  const allowedStatuses = ["PENDING", "REQUESTED", "APPROVED", "ASSIGNED", "SCHEDULED"] as const;
+test("customer can cancel only REQUESTED/APPROVED (plus legacy PENDING) requests", async () => {
+  // Strict workflow: REQUESTED -> CANCELLED and APPROVED -> CANCELLED only.
+  // PENDING is the legacy alias of REQUESTED; SCHEDULED/ASSIGNED are not cancellable.
+  const allowedStatuses = ["PENDING", "REQUESTED", "APPROVED"] as const;
   for (const status of allowedStatuses) {
     const created = await models.CollectionRequest.create({
       customer: customer._id,
@@ -186,7 +188,7 @@ test("customer can cancel only pre-collection requests (REQUESTED/APPROVED/SCHED
     assert.equal(dataOf(res.body).collectionStatus, "CANCELLED");
   }
 
-  const blockedStatuses = ["IN_PROGRESS", "COLLECTED", "AWAITING_PAYMENT", "PAID", "COMPLETED", "CANCELLED", "REJECTED"] as const;
+  const blockedStatuses = ["ASSIGNED", "SCHEDULED", "IN_PROGRESS", "COLLECTED", "AWAITING_PAYMENT", "PAID", "COMPLETED", "CANCELLED", "REJECTED"] as const;
   for (const status of blockedStatuses) {
     const created = await models.CollectionRequest.create({
       customer: customer._id,

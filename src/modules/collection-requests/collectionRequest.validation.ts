@@ -72,6 +72,8 @@ const requestItemSchema = z
     wasteCategory: categoryId,
     quantity: z.number().finite().min(0.01, "Quantity must be greater than 0").max(Number.MAX_SAFE_INTEGER),
     unit: z.enum([...QUANTITY_UNITS]),
+    description: z.string().trim().max(500, "Item description cannot exceed 500 characters").optional(),
+    imageUrl: z.string().trim().url("Item image must be a valid URL").max(500).optional(),
   })
   .strict();
 
@@ -139,6 +141,7 @@ export const adminListCollectionRequestsQuerySchema = z
     paymentStatus: paymentStatus.optional(),
     category: objectIdFilter("Category id").optional(),
     assignedOperator: objectIdFilter("Operator id").optional(),
+    sort: z.enum(["newest", "oldest"]).default("newest"),
   })
   .strict();
 
@@ -155,8 +158,8 @@ export const cancelCollectionRequestSchema = z.preprocess(
 
 export const approveCollectionRequestSchema = z
   .object({
-    // Optional: admin may approve and assign in one atomic action.
-    operatorId: objectIdFilter("Operator id").optional(),
+    // Step 2: approving a request requires assigning an active operator.
+    operatorId: objectIdFilter("Operator id"),
   })
   .strict();
 
@@ -167,18 +170,17 @@ export const rejectCollectionRequestSchema = z
   .strict();
 
 const nonNegativeNumber = z.number().finite().min(0);
-const positiveWeight = z.number().finite().gt(0).max(1_000_000);
 
 export const recordCollectionSchema = z
   .object({
     items: z.array(z.object({
       wasteCategory: categoryId,
-      actualCollectedWeight: positiveWeight,
+      // Non-negative per category; the service additionally requires a total > 0.
+      actualCollectedWeight: nonNegativeNumber.max(1_000_000),
       collectionNotes: z.string().trim().max(1000).optional(),
     }).strict()).min(1).max(20),
     actualWasteRecordedAt: z.coerce.date().optional(),
     collectionProofImageUrl: z.string().trim().url().max(500).optional().nullable(),
-    markCollected: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
