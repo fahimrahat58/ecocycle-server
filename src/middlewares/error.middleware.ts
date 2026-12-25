@@ -18,9 +18,40 @@ const sendFailure = (
   });
 };
 
+type BodyParserError = SyntaxError & {
+  type?: string;
+  status?: number;
+  statusCode?: number;
+};
+
+const isBodyParserError = (error: unknown): error is BodyParserError => {
+  if (!(error instanceof SyntaxError)) return false;
+  const candidate = error as BodyParserError;
+  return (
+    typeof candidate.type === "string" ||
+    typeof candidate.status === "number" ||
+    typeof candidate.statusCode === "number"
+  );
+};
+
 export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   if (error instanceof ApiError) {
     sendFailure(res, error.statusCode, error.message, error.details);
+    return;
+  }
+
+  // Malformed JSON bodies are rejected by express.json() with a SyntaxError
+  // flagged as `entity.parse.failed` (status 400). They are a client error,
+  // not a server fault, so they must not surface as HTTP 500.
+  if (error instanceof SyntaxError && isBodyParserError(error)) {
+    if (error.type === "entity.parse.failed") {
+      sendFailure(res, 400, "Malformed JSON in request body");
+      return;
+    }
+
+    // Any other body-parser SyntaxError (e.g. a future parser failure) is
+    // still a client error and must never leak parser internals.
+    sendFailure(res, 400, "Invalid request body");
     return;
   }
 
